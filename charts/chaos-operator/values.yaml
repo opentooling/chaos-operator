@@ -66,12 +66,15 @@ webhook:
 
 logLevel: info
 
+# The JVM sizes its heap from the container's memory limit.
+javaOptions: "-XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError"
+
 resources:
   requests:
-    cpu: 20m
-    memory: 64Mi
-  limits:
+    cpu: 50m
     memory: 256Mi
+  limits:
+    memory: 512Mi
 
 nodeSelector: {}
 tolerations: []

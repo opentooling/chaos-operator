@@ -1,0 +1,25 @@
+{
+  "apiVersion": "chaos.opentooling.io/v1alpha1",
+  "kind": "GremlinExperiment",
+  "metadata": {
+    "name": "checkout-cpu",
+    "namespace": "team-a-dev"
+  },
+  "spec": {
+    "maxDuration": "5m",
+    "experiment": {
+      "impactDefinition": {
+        "commandType": "CPU",
+        "commandArgs": {"cliArgs": ["cpu", "-l", "120", "-c", "1", "-p", "80"], "length": 120}
+      },
+      "targetDefinition": {
+        "strategy": {
+          "k8sObjects": [
+            {"namespace": "team-a-dev", "kind": "DEPLOYMENT", "name": "checkout"}
+          ],
+          "percentage": 50
+        }
+      }
+    }
+  }
+}

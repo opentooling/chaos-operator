@@ -9,6 +9,8 @@ time is up, or when the object is deleted.
 Experiments created in a **privileged namespace** (the platform team's) are not restricted: any
 Gremlin API, any namespace, hosts and containers included.
 
+It is a Spring Boot 4 application on Java 21, using the fabric8 Kubernetes client.
+
 ```
 team-a creates            admission webhook                operator                   Gremlin API
 GremlinExperiment ──────► who is asking? (userInfo)  ────► re-check policy  ────────► /kubernetes/attacks/new
@@ -158,10 +160,26 @@ removed while the operator is still running.
 ## Development
 
 ```console
-$ make lint test           # gofmt, go vet, unit tests
-$ make generate manifests  # deep copies and the CRD, from the API types (controller-gen)
-$ make chart               # helm lint and render with the CI values
+$ mvn verify                                   # build and run the tests
+$ helm lint charts/chaos-operator -f charts/chaos-operator/ci/openshift-values.yaml
 ```
 
-`internal/policy` is the tenancy boundary, and it uses only the standard library, so it can be
-read and tested on its own. `internal/webhook` and `internal/controller` apply it.
+To run it against a cluster from your machine (your kubeconfig, no webhook TLS):
+
+```console
+$ GREMLIN_API_KEY=… mvn spring-boot:run -Dspring-boot.run.arguments="--chaos.cluster-id=dev \
+    --chaos.operator-user=$(oc whoami) --chaos.leader-election=false --server.ssl.enabled=false --server.port=8443"
+```
+
+The code is split so the parts that make decisions can be read and tested without a cluster:
+
+| Package | What it is |
+|---|---|
+| `policy` | The tenancy boundary: what a namespace may run, against what. Plain Java and Jackson. |
+| `admission` | The webhook's decisions, on AdmissionReview JSON. |
+| `reconcile` | The experiment lifecycle (launch, watch, halt, finalize) against an `ExperimentStore` interface. |
+| `gremlin` | The Gremlin API client (JDK HTTP client). |
+| `kube` | fabric8: the informer and work queue, leader election, SubjectAccessReviews, status writes. |
+| `app` | Spring Boot: configuration (`chaos.*` properties) and the webhook endpoint. |
+
+The CRD is maintained by hand in `charts/chaos-operator/crds`.

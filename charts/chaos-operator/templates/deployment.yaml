@@ -37,34 +37,50 @@ spec:
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
-            - --cluster-id={{ required "gremlin.clusterId is required" .Values.gremlin.clusterId }}
-            - --team-id={{ .Values.gremlin.teamId }}
-            - --api-url={{ .Values.gremlin.apiUrl }}
-            - --privileged-namespaces={{ join "," .Values.policy.privilegedNamespaces }}
-            - --protected-namespaces={{ include "chaos-operator.protected" . }}
-            - --max-duration={{ .Values.policy.maxDuration }}
-            - --max-percentage={{ .Values.policy.maxPercentage }}
-            - --allowed-impacts={{ join "," .Values.policy.allowedImpacts }}
-            - --poll-interval={{ .Values.pollInterval }}
-            - --webhook-cert-dir=/certs
-            - --operator-user=system:serviceaccount:{{ .Release.Namespace }}:{{ include "chaos-operator.fullname" . }}
-            - --leader-elect=true
-            - --zap-log-level={{ .Values.logLevel }}
+            - --chaos.cluster-id={{ required "gremlin.clusterId is required" .Values.gremlin.clusterId }}
+            {{- with .Values.gremlin.teamId }}
+            - --chaos.team-id={{ . }}
+            {{- end }}
+            - --chaos.api-url={{ .Values.gremlin.apiUrl }}
+            {{- with .Values.policy.privilegedNamespaces }}
+            - --chaos.privileged-namespaces={{ join "," . }}
+            {{- end }}
+            - --chaos.protected-namespaces={{ include "chaos-operator.protected" . }}
+            - --chaos.max-duration={{ .Values.policy.maxDuration }}
+            - --chaos.max-percentage={{ .Values.policy.maxPercentage }}
+            {{- with .Values.policy.allowedImpacts }}
+            - --chaos.allowed-impacts={{ join "," . }}
+            {{- end }}
+            - --chaos.poll-interval={{ .Values.pollInterval }}
+            - --chaos.operator-user=system:serviceaccount:{{ .Release.Namespace }}:{{ include "chaos-operator.fullname" . }}
+            - --chaos.leader-election=true
+            - --logging.level.io.opentooling={{ .Values.logLevel | upper }}
           env:
             - name: GREMLIN_API_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ include "chaos-operator.secretName" . }}
                   key: GREMLIN_API_KEY
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef: {fieldPath: metadata.namespace}
+            - name: HOSTNAME
+              valueFrom:
+                fieldRef: {fieldPath: metadata.name}
+            - name: JAVA_TOOL_OPTIONS
+              value: {{ .Values.javaOptions | quote }}
           ports:
             - {name: webhook, containerPort: 9443, protocol: TCP}
-            - {name: metrics, containerPort: 8080, protocol: TCP}
             - {name: probes, containerPort: 8081, protocol: TCP}
+          startupProbe:
+            httpGet: {path: /actuator/health/liveness, port: probes}
+            periodSeconds: 2
+            failureThreshold: 60
           livenessProbe:
-            httpGet: {path: /healthz, port: probes}
+            httpGet: {path: /actuator/health/liveness, port: probes}
             periodSeconds: 20
           readinessProbe:
-            httpGet: {path: /readyz, port: probes}
+            httpGet: {path: /actuator/health/readiness, port: probes}
             periodSeconds: 10
           securityContext:
             allowPrivilegeEscalation: false
@@ -77,7 +93,13 @@ spec:
             - name: webhook-tls
               mountPath: /certs
               readOnly: true
+            # The root filesystem is read-only; the embedded web server needs a temp directory.
+            - name: tmp
+              mountPath: /tmp
       volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
         - name: webhook-tls
           secret:
             secretName: {{ include "chaos-operator.webhookCertSecret" . }}

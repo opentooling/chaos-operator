@@ -1,0 +1,39 @@
+spring:
+  application:
+    name: chaos-operator
+  main:
+    banner-mode: off
+  # The webhook's serving certificate, from the Secret the chart mounts at /certs. Reloaded
+  # when the OpenShift service CA or cert-manager rotates it.
+  ssl:
+    bundle:
+      pem:
+        webhook:
+          reload-on-update: true
+          keystore:
+            certificate: file:${CHAOS_WEBHOOK_CERT_DIR:/certs}/tls.crt
+            private-key: file:${CHAOS_WEBHOOK_CERT_DIR:/certs}/tls.key
+
+# The admission webhook, over TLS.
+server:
+  port: 9443
+  ssl:
+    bundle: webhook
+
+# Liveness and readiness probes, plain HTTP on their own port.
+management:
+  server:
+    port: 8081
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+chaos:
+  api-key: ${GREMLIN_API_KEY:}
+  lease-namespace: ${POD_NAMESPACE:default}
+  identity: ${HOSTNAME:chaos-operator}

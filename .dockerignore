@@ -1,8 +1,5 @@
-# The image needs the Go sources only.
+# The image build needs the Maven project only.
 *
-!go.mod
-!go.sum
-!api/
-!cmd/
-!internal/
-**/*_test.go
+!pom.xml
+!src/
+src/test/

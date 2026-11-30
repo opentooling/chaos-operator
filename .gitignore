@@ -1,4 +1,4 @@
-/bin/
-/vendor/
+/target/
 *.tgz
-cover.out
+.idea/
+*.iml
