@@ -1,0 +1,79 @@
+image:
+  repository: ghcr.io/opentooling/chaos-operator
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# Two replicas with leader election: one runs attacks, both serve the admission webhook, so
+# creating experiments keeps working through a rollout.
+replicas: 2
+
+gremlin:
+  # This cluster's ID in Gremlin (the one the Gremlin agent was installed with). Required.
+  # Tenant experiments may only target it, and it is filled in where they leave it out.
+  clusterId: ""
+  teamId: ""
+  apiUrl: https://api.gremlin.com/v1
+  # A Secret in the release namespace with the Gremlin API key under GREMLIN_API_KEY.
+  # The key needs the EXPERIMENTS_RUN and EXPERIMENTS_READ privileges. Tenants never see it.
+  existingSecret: ""
+  # Or give the key here and the chart creates the Secret (keep it out of git).
+  apiKey: ""
+  # Where the Gremlin agent runs. Tenant experiments may never target it.
+  agentNamespace: gremlin
+
+policy:
+  # Namespaces whose experiments are unrestricted: any API (hosts, containers, services),
+  # any namespace, no duration or percentage limits. Only the platform team should be able
+  # to create objects in them.
+  privilegedNamespaces: []
+  # Namespace globs tenant experiments may never target, whatever access the team has. The
+  # release namespace and gremlin.agentNamespace are always added.
+  protectedNamespaces:
+    - openshift-*
+    - kube-*
+    - default
+  # Longest a tenant attack may run before the operator halts it; also the default for
+  # experiments that set no spec.maxDuration. "0s" for no limit.
+  maxDuration: 30m
+  # Most a tenant may set targetDefinition.strategy.percentage to. 0 for no cap.
+  maxPercentage: 0
+  # Impact types tenants may run (impactDefinition commandType), e.g. [CPU, Memory, Latency].
+  # Empty allows all.
+  allowedImpacts: []
+
+# How often running attacks are checked in Gremlin.
+pollInterval: 15s
+
+tenantRoles:
+  # Aggregate GremlinExperiment permissions into the built-in admin, edit and view roles, so
+  # whoever can edit a namespace can run experiments in it (and target it from another
+  # namespace they can edit). Turn off to grant chaos-operator-experiments-edit explicitly.
+  aggregate: true
+
+webhook:
+  # openshift: the service CA issues the serving certificate and injects the CA bundle.
+  # cert-manager: a Certificate from webhook.certManager.issuerRef, CA injected by cainjector.
+  certProvider: openshift
+  certManager:
+    issuerRef:
+      kind: Issuer
+      name: ""
+  # Fail: no webhook, no experiments. Ignore would skip the requester check; the operator
+  # would then only allow targets in the experiment's own namespace.
+  failurePolicy: Fail
+  timeoutSeconds: 10
+
+logLevel: info
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+podAnnotations: {}

@@ -1,0 +1,167 @@
+# chaos-operator
+
+Lets the teams on a multi-tenant Kubernetes or OpenShift cluster run [Gremlin](https://www.gremlin.com)
+chaos experiments themselves. A team creates a `GremlinExperiment` object holding the Gremlin
+experiment as JSON. The operator checks that it only touches namespaces that team may use,
+runs it through the Gremlin API, keeps its status up to date, and halts it on request, when its
+time is up, or when the object is deleted.
+
+Experiments created in a **privileged namespace** (the platform team's) are not restricted: any
+Gremlin API, any namespace, hosts and containers included.
+
+```
+team-a creates            admission webhook                operator                   Gremlin API
+GremlinExperiment ──────► who is asking? (userInfo)  ────► re-check policy  ────────► /kubernetes/attacks/new
+in team-a-dev             policy: namespaces, fields,      targets exist? pin UIDs     poll stage
+                          limits; RBAC check for every     fill cluster ID             halt: spec.halt,
+                          other namespace targeted         send, record attack ID      maxDuration, delete
+```
+
+## How the tenancy boundary works
+
+A team may target exactly the namespaces in which it may **create GremlinExperiments**. That is
+ordinary Kubernetes RBAC, so it follows whatever already decides who owns a namespace. By
+default the chart adds the permission to the built-in `admin` and `edit` roles, so anyone who
+can edit a namespace can run experiments in it.
+
+For an experiment created in a tenant (non-privileged) namespace:
+
+1. **Only the Kubernetes API.** The experiment must use Gremlin's Kubernetes attack format
+   (`impactDefinition` and `targetDefinition.strategy.k8sObjects`). Every target is a named object
+   in a named namespace, so the operator can prove what it touches. Gremlin's host, container
+   and service APIs (`api: Attacks`, `api: LegacyAttacks`) are refused, because they can select
+   anything the Gremlin agent can reach.
+2. **Unknown fields are refused.** In the target section, only `k8sObjects`, `containerSelection`,
+   `count` and `percentage` are accepted, and only `namespace`, `kind`, `name`, `uid` and
+   `clusterId` on each object. A Gremlin field the operator does not know about could select
+   targets in some new way, so the operator refuses it rather than passing it through.
+   Names must be plain object names, not patterns.
+3. **Namespaces.** A target in the experiment's own namespace is always allowed. For any other
+   namespace, the admission webhook runs a `SubjectAccessReview` for the person creating the
+   experiment: may they `create gremlinexperiments` in that namespace? The user, groups and extra
+   fields come from the API server, so OpenShift scoped tokens are respected. Protected
+   namespaces (`openshift-*`, `kube-*`, `default`, the operator's own and the Gremlin agent's, by
+   default) are never allowed, whatever access the person has.
+4. **This cluster only.** `clusterId` must be this cluster's Gremlin ID, or left out, in which
+   case the operator fills it in.
+5. **The targets must exist.** Before sending the experiment, the operator looks up each target
+   in the namespace it names and pins it by UID. A target that is missing, or whose `uid`
+   doesn't match, gets the experiment rejected.
+6. **Limits.** Every tenant attack gets a `maxDuration` (default 30m, configurable). The operator
+   halts the attack when it is reached, whatever length the impact asks for. Optional limits:
+   a cap on `percentage`, and a list of allowed impact types.
+
+Rules 1–4 are applied twice: by the webhook, which can see who is asking and gives the team an
+immediate error, and by the operator just before it sends the experiment. The second check
+covers access revoked in between and an API server that bypassed the webhook. With no requester
+recorded, the operator only allows the experiment's own namespace.
+
+What keeps the record honest:
+
+- The webhook writes the requester (`chaos.opentooling.io/requested-by`, `…/requester-groups`)
+  on creation, overwriting anything the team supplied, and puts it back if an update changes it.
+- `spec.experiment`, `spec.api` and `spec.maxDuration` cannot change after creation; only
+  `spec.halt` can. To change an experiment, create a new one.
+- Tenants get no access to `gremlinexperiments/status`, so they cannot fake a phase or an
+  attack ID.
+- Only the operator may remove the finalizer, so deleting an experiment always halts its
+  attack first.
+- The Gremlin API key lives in a Secret in the operator's namespace. Tenants never see it.
+
+### Privileged namespaces
+
+Namespaces listed in `policy.privilegedNamespaces` skip all of the above: any API, any
+namespace, any cluster ID, no limits apart from the default `maxDuration` (which they may
+exceed). They are for the platform team's game days. **Only the platform team should be able to
+create objects in them**, because anyone who can create a GremlinExperiment there can attack the
+whole cluster.
+
+## Submitting an experiment
+
+The experiment is the JSON body of Gremlin's Kubernetes attack API (`POST
+/v1/kubernetes/attacks/new`). Put it under `spec.experiment`, either inline in YAML (JSON is
+valid YAML) or with the whole object as JSON:
+
+```yaml
+apiVersion: chaos.opentooling.io/v1alpha1
+kind: GremlinExperiment
+metadata:
+  name: checkout-cpu
+  namespace: team-a-dev
+spec:
+  maxDuration: 5m
+  experiment: {
+    "impactDefinition": {
+      "commandType": "CPU",
+      "commandArgs": {"cliArgs": ["cpu", "-l", "120", "-c", "1", "-p", "80"], "length": 120}
+    },
+    "targetDefinition": {
+      "strategy": {
+        "k8sObjects": [{"namespace": "team-a-dev", "kind": "DEPLOYMENT", "name": "checkout"}],
+        "percentage": 50
+      }
+    }
+  }
+```
+
+```console
+$ kubectl apply -f examples/latency-across-team-namespaces.json
+$ kubectl get gx -n team-a-dev -o wide
+NAME             PHASE     ATTACK                                 STAGE     HALT AT                MESSAGE   AGE
+orders-latency   Running   6f0c8a52-…                             Running   2026-11-30T10:42:00Z             1m
+$ kubectl patch gx orders-latency -n team-a-dev --type merge -p '{"spec":{"halt":true}}'   # stop it
+$ kubectl delete gx orders-latency -n team-a-dev                                             # stop it and remove it
+```
+
+The operator passes `impactDefinition` to Gremlin unchanged (it only reads `commandType`, when
+`policy.allowedImpacts` is set). The easiest way to get one right is to build the attack in the
+Gremlin web app and copy its API request. Targetable kinds: `DEPLOYMENT`, `REPLICASET`, `POD`,
+`DAEMONSET`, `STATEFULSET`, `SERVICE`, `INGRESS`, `DEPLOYMENTCONFIG`, `REPLICATIONCONTROLLER`,
+`ROLLOUT`, `HORIZONTALPODAUTOSCALER`, `PODDISRUPTIONBUDGET`.
+
+Phases: `Pending` → `Launching` → `Running` → `Succeeded` | `Failed` | `Halted`, or `Rejected` if
+the policy refused it (the reason is in `status.message` and in an event). An experiment runs
+once; to run it again, create it again.
+
+## Install
+
+Prerequisites: the Gremlin agent installed in the cluster with a cluster ID, and a Gremlin API
+key with the `EXPERIMENTS_RUN` and `EXPERIMENTS_READ` privileges.
+
+```console
+$ oc create namespace chaos-operator
+$ oc -n chaos-operator create secret generic gremlin-api-key --from-literal=GREMLIN_API_KEY=…
+$ helm install chaos-operator oci://ghcr.io/opentooling/charts/chaos-operator -n chaos-operator \
+    --set gremlin.clusterId=prod-eu \
+    --set gremlin.teamId=<team uuid> \
+    --set gremlin.existingSecret=gremlin-api-key \
+    --set 'policy.privilegedNamespaces={chaos-platform}'
+```
+
+On OpenShift the service CA issues the webhook's certificate. Elsewhere set
+`webhook.certProvider=cert-manager` and an issuer. See [values.yaml](charts/chaos-operator/values.yaml)
+for the policy settings. Delete all experiments before uninstalling, so their finalizers are
+removed while the operator is still running.
+
+## Assumptions and limits
+
+- **This governs what is submitted from the cluster**, not the Gremlin web app. People with
+  their own Gremlin accounts can still attack anything their Gremlin role allows. Keep those
+  roles for the platform team.
+- **Gremlin resolves a Kubernetes object's containers within its namespace.** All targetable kinds
+  are namespaced, and the operator pins each object by UID.
+- **Attack stage parsing is best effort.** The operator reads `stage` and `stageLifecycle` from
+  Gremlin's attack record. A stage it doesn't recognise counts as still running, so
+  `maxDuration` still applies.
+- **One cluster per operator.** Install one per cluster, each with its own cluster ID.
+
+## Development
+
+```console
+$ make lint test           # gofmt, go vet, unit tests
+$ make generate manifests  # deep copies and the CRD, from the API types (controller-gen)
+$ make chart               # helm lint and render with the CI values
+```
+
+`internal/policy` is the tenancy boundary, and it uses only the standard library, so it can be
+read and tested on its own. `internal/webhook` and `internal/controller` apply it.

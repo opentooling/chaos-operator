@@ -1,0 +1,71 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "chaos-operator.fullname" . }}-webhook
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "chaos-operator.labels" . | nindent 4 }}
+  {{- if eq .Values.webhook.certProvider "openshift" }}
+  annotations:
+    service.beta.openshift.io/serving-cert-secret-name: {{ include "chaos-operator.webhookCertSecret" . }}
+  {{- end }}
+spec:
+  selector:
+    {{- include "chaos-operator.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: webhook
+      port: 443
+      targetPort: webhook
+      protocol: TCP
+---
+{{- if eq .Values.webhook.certProvider "cert-manager" }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "chaos-operator.fullname" . }}-webhook
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "chaos-operator.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "chaos-operator.webhookCertSecret" . }}
+  dnsNames:
+    - {{ include "chaos-operator.fullname" . }}-webhook.{{ .Release.Namespace }}.svc
+    - {{ include "chaos-operator.fullname" . }}-webhook.{{ .Release.Namespace }}.svc.cluster.local
+  issuerRef:
+    {{- toYaml .Values.webhook.certManager.issuerRef | nindent 4 }}
+---
+{{- end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: {{ include "chaos-operator.fullname" . }}
+  labels:
+    {{- include "chaos-operator.labels" . | nindent 4 }}
+  annotations:
+    {{- if eq .Values.webhook.certProvider "openshift" }}
+    service.beta.openshift.io/inject-cabundle: "true"
+    {{- else }}
+    cert-manager.io/inject-ca-from: {{ .Release.Namespace }}/{{ include "chaos-operator.fullname" . }}-webhook
+    {{- end }}
+webhooks:
+  # Records who created each experiment, refuses experiments the tenancy policy does not
+  # allow, and keeps the experiment and that record from changing afterwards.
+  - name: gremlinexperiments.chaos.opentooling.io
+    admissionReviewVersions: [v1]
+    sideEffects: None
+    failurePolicy: {{ .Values.webhook.failurePolicy }}
+    timeoutSeconds: {{ .Values.webhook.timeoutSeconds }}
+    # Run again if a later webhook changes the object, so the policy sees the final version.
+    reinvocationPolicy: IfNeeded
+    clientConfig:
+      service:
+        name: {{ include "chaos-operator.fullname" . }}-webhook
+        namespace: {{ .Release.Namespace }}
+        path: /mutate-chaos-opentooling-io-v1alpha1-gremlinexperiment
+        port: 443
+    rules:
+      - apiGroups: [chaos.opentooling.io]
+        apiVersions: [v1alpha1]
+        resources: [gremlinexperiments]
+        operations: [CREATE, UPDATE]
+        scope: Namespaced

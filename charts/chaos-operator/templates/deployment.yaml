@@ -1,0 +1,95 @@
+{{- if not (or .Values.gremlin.existingSecret .Values.gremlin.apiKey) }}
+{{- fail "set gremlin.existingSecret (a Secret with GREMLIN_API_KEY) or gremlin.apiKey" }}
+{{- end }}
+{{- if and (eq .Values.webhook.certProvider "cert-manager") (not .Values.webhook.certManager.issuerRef.name) }}
+{{- fail "webhook.certManager.issuerRef.name is required with webhook.certProvider cert-manager" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "chaos-operator.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "chaos-operator.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      {{- include "chaos-operator.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "chaos-operator.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ toJson .Values.policy | sha256sum | trunc 16 }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "chaos-operator.fullname" . }}
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: operator
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --cluster-id={{ required "gremlin.clusterId is required" .Values.gremlin.clusterId }}
+            - --team-id={{ .Values.gremlin.teamId }}
+            - --api-url={{ .Values.gremlin.apiUrl }}
+            - --privileged-namespaces={{ join "," .Values.policy.privilegedNamespaces }}
+            - --protected-namespaces={{ include "chaos-operator.protected" . }}
+            - --max-duration={{ .Values.policy.maxDuration }}
+            - --max-percentage={{ .Values.policy.maxPercentage }}
+            - --allowed-impacts={{ join "," .Values.policy.allowedImpacts }}
+            - --poll-interval={{ .Values.pollInterval }}
+            - --webhook-cert-dir=/certs
+            - --operator-user=system:serviceaccount:{{ .Release.Namespace }}:{{ include "chaos-operator.fullname" . }}
+            - --leader-elect=true
+            - --zap-log-level={{ .Values.logLevel }}
+          env:
+            - name: GREMLIN_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "chaos-operator.secretName" . }}
+                  key: GREMLIN_API_KEY
+          ports:
+            - {name: webhook, containerPort: 9443, protocol: TCP}
+            - {name: metrics, containerPort: 8080, protocol: TCP}
+            - {name: probes, containerPort: 8081, protocol: TCP}
+          livenessProbe:
+            httpGet: {path: /healthz, port: probes}
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: {path: /readyz, port: probes}
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: webhook-tls
+              mountPath: /certs
+              readOnly: true
+      volumes:
+        - name: webhook-tls
+          secret:
+            secretName: {{ include "chaos-operator.webhookCertSecret" . }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

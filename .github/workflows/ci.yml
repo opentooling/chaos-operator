@@ -1,0 +1,215 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly, so newly published advisories against an unchanged image are found.
+    - cron: '0 7 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE_NAME: ghcr.io/opentooling/chaos-operator
+  CHART_REGISTRY: oci://ghcr.io/opentooling/charts
+  CHART: charts/chaos-operator
+  HELM_VERSION: v3.22.0
+  KUBECONFORM_VERSION: v0.8.0
+
+jobs:
+  test:
+    name: Go build, vet and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      # go.sum was not committed with the first version of this repo (it was written where the
+      # module proxy was unreachable). Until it is, resolve it here, verified against the
+      # checksum database as usual, and say so.
+      - name: Resolve modules
+        run: |
+          if [ ! -f go.sum ]; then
+            go mod tidy
+            echo "::warning::go.sum is missing; run 'go mod tidy' and commit go.sum"
+          fi
+          go mod download
+      - name: Format and vet
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; echo "::error::run gofmt -w ."; exit 1; }
+          go vet ./...
+      - name: Deep copies and CRD match the API types
+        run: |
+          make generate manifests
+          git diff --exit-code -- api "$CHART/crds" || { echo "::error::run make generate manifests and commit"; exit 1; }
+      - name: Test
+        run: go test -race -cover ./...
+
+  chart:
+    name: Helm chart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Lint with every CI values file
+        run: for f in "$CHART"/ci/*.yaml; do helm lint "$CHART" -f "$f"; done
+      - name: Required values are enforced
+        run: |
+          if helm template g "$CHART" > /dev/null 2>&1; then
+            echo "::error::the chart rendered without gremlin.clusterId and an API key"; exit 1
+          fi
+      - name: Policy reaches the operator
+        run: |
+          helm template g "$CHART" -n chaos-operator -f "$CHART/ci/openshift-values.yaml" > openshift.yaml
+          grep -q -- '--privileged-namespaces=chaos-platform' openshift.yaml
+          grep -q -- '--protected-namespaces=openshift-\*,kube-\*,default,chaos-operator,gremlin' openshift.yaml
+          grep -q -- '--operator-user=system:serviceaccount:chaos-operator:g-chaos-operator' openshift.yaml
+          grep -q 'rbac.authorization.k8s.io/aggregate-to-edit: "true"' openshift.yaml
+      - name: Validate rendered manifests
+        run: |
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP" kubeconform
+          mkdir -p rendered
+          for f in "$CHART"/ci/*.yaml; do
+            helm template g "$CHART" -n chaos-operator -f "$f" --include-crds > "rendered/$(basename "$f")"
+          done
+          "$RUNNER_TEMP/kubeconform" -strict -summary -kubernetes-version 1.31.0 \
+            -skip CustomResourceDefinition \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            rendered/*.yaml
+      # Trivy's own Helm scan would render with the defaults, which fail on purpose (no
+      # cluster ID), so it scans what the CI values render, and the Dockerfile separately.
+      - name: Scan the rendered manifests
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: config
+          scan-ref: rendered
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          trivyignores: .trivyignore
+      - name: Scan the Dockerfile and committed secrets
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: secret,misconfig
+          skip-dirs: charts
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          trivyignores: .trivyignore
+          skip-setup-trivy: true
+
+  image:
+    name: Build, smoke-test and scan image
+    needs: [test, chart]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository_owner == 'opentooling' }}
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ env.PUBLISH }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Resolve modules
+        run: test -f go.sum || go mod tidy
+      - name: Version
+        id: version
+        run: |
+          echo "VERSION=sha-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - name: Image labels
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=${{ env.VERSION }}
+            type=raw,value=latest
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: chaos-operator:ci
+          build-args: VERSION=${{ env.VERSION }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke-test as an arbitrary UID, the way OpenShift runs it
+        run: |
+          test "$(docker run --rm --user 1000650000:0 --read-only chaos-operator:ci --version)" = "$VERSION"
+          # Without a cluster ID and API key it must refuse to start.
+          if docker run --rm chaos-operator:ci 2>/dev/null; then echo "::error::started without config"; exit 1; fi
+      - name: Trivy vulnerability scan (fails on fixable high/critical)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: chaos-operator:ci
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+      - name: Log in to GitHub Container Registry
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push amd64 and arm64
+        if: env.PUBLISH == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ env.VERSION }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+
+  publish-chart:
+    name: Publish Helm chart to GHCR
+    # After the image, so the chart's default image tag always resolves.
+    needs: image
+    if: needs.image.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+      # Version: major.minor from Chart.yaml, patch = CI run number. appVersion, the default
+      # image tag, is the image built from this commit.
+      - name: Package and push
+        env:
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          base="$(sed -n 's/^version: *\([0-9]*\.[0-9]*\)\..*/\1/p' "$CHART/Chart.yaml")"
+          version="$base.${{ github.run_number }}"
+          helm package "$CHART" --version "$version" --app-version "${{ needs.image.outputs.tag }}" --destination "$RUNNER_TEMP"
+          echo "$REGISTRY_PASSWORD" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+          helm push "$RUNNER_TEMP/chaos-operator-$version.tgz" "$CHART_REGISTRY"
+          echo "::notice::Published $CHART_REGISTRY/chaos-operator $version"

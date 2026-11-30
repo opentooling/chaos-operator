@@ -1,0 +1,26 @@
+{
+  "apiVersion": "chaos.opentooling.io/v1alpha1",
+  "kind": "GremlinExperiment",
+  "metadata": {
+    "name": "orders-latency",
+    "namespace": "team-a-dev"
+  },
+  "spec": {
+    "maxDuration": "10m",
+    "experiment": {
+      "impactDefinition": {
+        "commandType": "Latency",
+        "commandArgs": {"cliArgs": ["latency", "-l", "300", "-m", "200"], "length": 300}
+      },
+      "targetDefinition": {
+        "strategy": {
+          "k8sObjects": [
+            {"namespace": "team-a-dev", "kind": "DEPLOYMENT", "name": "orders"},
+            {"namespace": "team-a-stage", "kind": "STATEFULSET", "name": "orders-db"}
+          ],
+          "percentage": 100
+        }
+      }
+    }
+  }
+}

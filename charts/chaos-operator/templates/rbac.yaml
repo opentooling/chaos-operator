@@ -1,0 +1,140 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "chaos-operator.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "chaos-operator.labels" . | nindent 4 }}
+---
+{{- if not .Values.gremlin.existingSecret }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "chaos-operator.secretName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "chaos-operator.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  GREMLIN_API_KEY: {{ .Values.gremlin.apiKey | quote }}
+---
+{{- end }}
+# The operator: run experiments, check requesters' access, and read (only read, metadata
+# only) the objects experiments target, to prove they exist where the experiment says.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "chaos-operator.fullname" . }}
+  labels:
+    {{- include "chaos-operator.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [chaos.opentooling.io]
+    resources: [gremlinexperiments]
+    verbs: [get, list, watch, update, patch]
+  - apiGroups: [chaos.opentooling.io]
+    resources: [gremlinexperiments/status]
+    verbs: [get, update, patch]
+  - apiGroups: [chaos.opentooling.io]
+    resources: [gremlinexperiments/finalizers]
+    verbs: [update]
+  - apiGroups: [authorization.k8s.io]
+    resources: [subjectaccessreviews]
+    verbs: [create]
+  - apiGroups: ["", events.k8s.io]
+    resources: [events]
+    verbs: [create, patch]
+  - apiGroups: [""]
+    resources: [pods, services, replicationcontrollers]
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets, daemonsets, statefulsets]
+    verbs: [get]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get]
+  - apiGroups: [apps.openshift.io]
+    resources: [deploymentconfigs]
+    verbs: [get]
+  - apiGroups: [argoproj.io]
+    resources: [rollouts]
+    verbs: [get]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "chaos-operator.fullname" . }}
+  labels:
+    {{- include "chaos-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "chaos-operator.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "chaos-operator.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "chaos-operator.fullname" . }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "chaos-operator.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "chaos-operator.fullname" . }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "chaos-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "chaos-operator.fullname" . }}-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "chaos-operator.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# Tenants. Creating GremlinExperiments in a namespace is both how a team runs experiments
+# there and what lets it target that namespace from another one it owns.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "chaos-operator.fullname" . }}-experiments-edit
+  labels:
+    {{- include "chaos-operator.labels" . | nindent 4 }}
+    {{- if .Values.tenantRoles.aggregate }}
+    rbac.authorization.k8s.io/aggregate-to-admin: "true"
+    rbac.authorization.k8s.io/aggregate-to-edit: "true"
+    {{- end }}
+rules:
+  - apiGroups: [chaos.opentooling.io]
+    resources: [gremlinexperiments]
+    verbs: [create, delete, deletecollection, get, list, patch, update, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "chaos-operator.fullname" . }}-experiments-view
+  labels:
+    {{- include "chaos-operator.labels" . | nindent 4 }}
+    {{- if .Values.tenantRoles.aggregate }}
+    rbac.authorization.k8s.io/aggregate-to-view: "true"
+    {{- end }}
+rules:
+  - apiGroups: [chaos.opentooling.io]
+    resources: [gremlinexperiments]
+    verbs: [get, list, watch]

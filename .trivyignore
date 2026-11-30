@@ -1,0 +1,14 @@
+# Findings the Trivy scans in CI should not report, one ID per line, each with the reason.
+
+# Fixed UID and GID. OpenShift's restricted-v2 SCC assigns the UID from the namespace's range
+# and rejects a pod that asks for another, so the chart sets runAsNonRoot and leaves the IDs
+# to the platform.
+AVD-KSV-0020
+AVD-KSV-0021
+
+# Trusted registries: which registries a cluster accepts is the cluster's policy
+# (image.repository is a value), not the chart's.
+AVD-KSV-0125
+
+# Dockerfile HEALTHCHECK: Kubernetes ignores it; the chart has readiness and liveness probes.
+AVD-DS-0026

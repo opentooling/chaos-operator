@@ -1,0 +1,11 @@
+gremlin:
+  clusterId: ci-cluster
+  apiKey: not-a-real-key
+webhook:
+  certProvider: cert-manager
+  certManager:
+    issuerRef:
+      kind: ClusterIssuer
+      name: internal-ca
+tenantRoles:
+  aggregate: false

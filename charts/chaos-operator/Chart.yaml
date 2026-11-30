@@ -1,0 +1,19 @@
+apiVersion: v2
+name: chaos-operator
+description: "Runs Gremlin chaos experiments declared as GremlinExperiment objects, limited to the namespaces the team that created them may use, unrestricted in privileged namespaces."
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/opentooling/chaos-operator
+sources:
+  - https://github.com/opentooling/chaos-operator
+keywords:
+  - gremlin
+  - chaos-engineering
+  - operator
+  - multi-tenancy
+  - openshift
+maintainers:
+  - name: opentooling
+annotations:
+  artifacthub.io/license: MIT

@@ -1,0 +1,8 @@
+gremlin:
+  clusterId: ci-cluster
+  teamId: 00000000-0000-0000-0000-000000000000
+  existingSecret: gremlin-api-key
+policy:
+  privilegedNamespaces: [chaos-platform]
+  maxPercentage: 50
+  allowedImpacts: [CPU, Memory, Latency, PacketLoss, Shutdown]

@@ -1,0 +1,14 @@
+# Only in a namespace listed in policy.privilegedNamespaces: the platform team shuts down one
+# random host through Gremlin's general attacks API. In a tenant namespace this is refused.
+apiVersion: chaos.opentooling.io/v1alpha1
+kind: GremlinExperiment
+metadata:
+  name: random-host-shutdown
+  namespace: chaos-platform
+spec:
+  api: LegacyAttacks
+  maxDuration: 15m
+  experiment: {
+    "command": {"type": "shutdown", "args": ["-d", "1"]},
+    "target": {"type": "Random", "exact": 1}
+  }
