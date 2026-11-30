@@ -8,7 +8,7 @@ COPY src src
 RUN mvn -B -q package -DskipTests \
  && java -Djarmode=tools -jar target/chaos-operator.jar extract --layers --launcher --destination /out
 
-FROM gcr.io/distroless/java21-debian12:nonroot
+FROM gcr.io/distroless/java21-debian13:nonroot
 ARG VERSION=dev
 ENV CHAOS_OPERATOR_VERSION=$VERSION
 WORKDIR /app
