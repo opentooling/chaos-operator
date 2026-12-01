@@ -20,10 +20,14 @@ server:
   ssl:
     bundle: webhook
 
-# Liveness and readiness probes, plain HTTP on their own port.
+# Liveness and readiness probes, plain HTTP on their own port. The management server would
+# otherwise inherit the webhook's TLS, and the kubelet's HTTP probes would get "400 This
+# combination of host and port requires TLS", so the pod would never become ready.
 management:
   server:
     port: 8081
+    ssl:
+      enabled: false
   endpoints:
     web:
       exposure:
