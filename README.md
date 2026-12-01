@@ -184,3 +184,21 @@ The code is split so the parts that make decisions can be read and tested withou
 | `app` | Spring Boot: configuration (`chaos.*` properties) and the webhook endpoint. |
 
 The CRD is maintained by hand in `charts/chaos-operator/crds`.
+
+### CI
+
+CI runs only the jobs a change needs. A first job compares the push with the commit before it,
+or a pull request with its base:
+
+| Job | Runs when these change |
+|---|---|
+| Secrets and Dockerfile scan | anything |
+| Build, unit and integration tests | `src/main`, `src/test`, `src/integrationTest`, `examples`, the CRD, the Gradle build |
+| End-to-end tests on k3s | `src/main`, `src/k3sTest`, the CRD, the Gradle build |
+| Helm chart | `charts`, `.trivyignore` |
+| Build, smoke-test and scan image | `src/main`, `Dockerfile`, `.dockerignore`, `.trivyignore`, the Gradle build |
+| Publish Helm chart | on `main`, when a new image was published or the chart changed |
+
+A change to `.github/workflows/ci.yml`, the weekly scheduled run and a manual run (Run workflow)
+run everything. A chart-only change publishes the chart with the image of the last commit that
+changed the image.
