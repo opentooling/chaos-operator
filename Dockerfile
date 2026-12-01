@@ -1,6 +1,8 @@
 # Built with Gradle, run on distroless Java: no shell, no package manager. Runs as any UID, which
 # is what OpenShift's restricted-v2 SCC assigns.
-FROM docker.io/library/eclipse-temurin:21-jdk AS build
+# The jar is the same on every platform, so it is built once, natively, even when the image is for
+# arm64: only the runtime stage is per platform. (Building under QEMU emulation took 15+ minutes.)
+FROM --platform=$BUILDPLATFORM docker.io/library/eclipse-temurin:21-jdk AS build
 WORKDIR /src
 COPY gradlew settings.gradle.kts build.gradle.kts ./
 COPY gradle gradle
