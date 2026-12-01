@@ -165,6 +165,39 @@ jobs:
           test "$(docker run --rm --user 1000650000:0 --read-only chaos-operator:ci --version)" = "$VERSION"
           # Without a cluster ID and API key it must refuse to start.
           if docker run --rm chaos-operator:ci 2>/dev/null; then echo "::error::started without config"; exit 1; fi
+
+      # As the chart runs it: serving certificate mounted at /certs, read-only root with /tmp
+      # writable, an arbitrary UID, the chart's arguments. There is no API server here, so
+      # leader election keeps retrying; the pod must still become ready and serve the webhook.
+      - name: Smoke-test readiness, probes and the webhook, the way the chart runs it
+        run: |
+          mkdir -p "$RUNNER_TEMP/certs"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=chaos-operator-webhook" \
+            -keyout "$RUNNER_TEMP/certs/tls.key" -out "$RUNNER_TEMP/certs/tls.crt"
+          chmod 644 "$RUNNER_TEMP/certs/"*
+          docker run -d --name operator --user 1000650000:0 --read-only --tmpfs /tmp \
+            -v "$RUNNER_TEMP/certs:/certs:ro" -p 9443:9443 -p 8081:8081 \
+            -e GREMLIN_API_KEY=not-a-key -e POD_NAMESPACE=chaos-operator -e HOSTNAME=smoke \
+            -e JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError" \
+            chaos-operator:ci \
+            --chaos.cluster-id=ci --chaos.operator-user=system:serviceaccount:chaos-operator:chaos-operator \
+            --chaos.protected-namespaces=openshift-*,kube-*,default --chaos.max-duration=30m \
+            --chaos.leader-election=true --logging.level.io.opentooling=INFO
+          ready=""
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8081/actuator/health/readiness; then ready=yes; echo; break; fi
+            sleep 2
+          done
+          echo "--- liveness:"; curl -sS http://localhost:8081/actuator/health/liveness || true; echo
+          echo "--- webhook over TLS:"
+          webhook="$(curl -sS -k -X POST -H 'Content-Type: application/json' \
+            https://localhost:9443/mutate-chaos-opentooling-io-v1alpha1-gremlinexperiment \
+            -d '{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","request":{"uid":"smoke","operation":"DELETE"}}' || true)"
+          echo "$webhook"
+          echo "--- container logs:"; docker logs operator 2>&1 | tail -80
+          docker rm -f operator > /dev/null
+          test -n "$ready" || { echo "::error::the operator never became ready"; exit 1; }
+          echo "$webhook" | grep -q '"allowed":true' || { echo "::error::the webhook did not answer over TLS"; exit 1; }
       - name: Trivy vulnerability scan (fails on fixable high/critical)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
