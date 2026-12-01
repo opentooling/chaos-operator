@@ -115,6 +115,19 @@ tasks.withType<Test>().configureEach {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
+    // One line per suite, so CI logs show how many tests ran, not only that the task passed.
+    val suite = name
+    addTestListener(object : TestListener {
+        override fun beforeSuite(descriptor: TestDescriptor) {}
+        override fun beforeTest(descriptor: TestDescriptor) {}
+        override fun afterTest(descriptor: TestDescriptor, result: TestResult) {}
+        override fun afterSuite(descriptor: TestDescriptor, result: TestResult) {
+            if (descriptor.parent == null) {
+                println("$suite: ${result.testCount} tests, ${result.successfulTestCount} passed, " +
+                    "${result.failedTestCount} failed, ${result.skippedTestCount} skipped")
+            }
+        }
+    })
 }
 
 // The runnable jar is build/libs/chaos-operator.jar. The plain jar (…-plain.jar) is what the test
