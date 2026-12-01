@@ -25,8 +25,77 @@ env:
   KUBECONFORM_VERSION: v0.8.0
 
 jobs:
+  # Decides which jobs this change needs. A push is compared with the commit before it, a pull
+  # request with its base; scheduled and manual runs, or a base that can't be found, run
+  # everything. A change to this workflow runs everything too.
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      k3s: ${{ steps.filter.outputs.k3s }}
+      chart: ${{ steps.filter.outputs.chart }}
+      image: ${{ steps.filter.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Compare with the base
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          everything() {
+            echo "$1: running everything."
+            printf 'code=true\nk3s=true\nchart=true\nimage=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          case "$EVENT" in
+            push) base="$BEFORE" ;;
+            pull_request) base="$(git merge-base "$PR_BASE" HEAD || true)" ;;
+            *) everything "Event $EVENT" ;;
+          esac
+          if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            everything "No base commit to compare with ($base)"
+          fi
+          git diff --name-only "$base" HEAD | tee changed.txt
+          any() { grep -qE "$1" changed.txt && echo true || echo false; }
+          workflow='^\.github/workflows/ci\.yml$'
+          build='^(build\.gradle\.kts|settings\.gradle\.kts|gradlew|gradlew\.bat|gradle/)'
+          {
+            # Unit and mock-server tests: the code, the build, the examples and the CRD they load.
+            echo "code=$(any "^src/(main|test|integrationTest)/|^examples/|^charts/chaos-operator/crds/|$build|$workflow")"
+            # k3s: what the operator runs and what the k3s tests themselves are.
+            echo "k3s=$(any "^src/(main|k3sTest)/|^charts/chaos-operator/crds/|$build|$workflow")"
+            echo "chart=$(any "^charts/|^\.trivyignore$|$workflow")"
+            # The image: what goes into it, and what decides whether its scan passes.
+            echo "image=$(any "^src/main/|^Dockerfile$|^\.dockerignore$|^\.trivyignore$|$build|$workflow")"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  # Committed secrets can be in any file, so this runs for every change. Also lints the
+  # Dockerfile.
+  scan:
+    name: Secrets and Dockerfile scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Scan the Dockerfile and committed secrets
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: secret,misconfig
+          skip-dirs: charts
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          trivyignores: .trivyignore
+
   test:
     name: Build, unit and integration tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -47,6 +116,8 @@ jobs:
 
   k3s:
     name: End-to-end tests on k3s
+    needs: changes
+    if: needs.changes.outputs.k3s == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -66,6 +137,8 @@ jobs:
 
   chart:
     name: Helm chart
+    needs: changes
+    if: needs.changes.outputs.chart == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -100,7 +173,7 @@ jobs:
             -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
             rendered/*.yaml
       # Trivy's own Helm scan would render with the defaults, which fail on purpose (no
-      # cluster ID), so it scans what the CI values render, and the Dockerfile separately.
+      # cluster ID), so it scans what the CI values render.
       - name: Scan the rendered manifests
         uses: aquasecurity/trivy-action@v0.36.0
         with:
@@ -109,21 +182,15 @@ jobs:
           severity: HIGH,CRITICAL
           exit-code: "1"
           trivyignores: .trivyignore
-      - name: Scan the Dockerfile and committed secrets
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          scan-type: fs
-          scan-ref: .
-          scanners: secret,misconfig
-          skip-dirs: charts
-          severity: HIGH,CRITICAL
-          exit-code: "1"
-          trivyignores: .trivyignore
-          skip-setup-trivy: true
 
+  # Needs the test jobs to pass when they ran; a job skipped because its inputs didn't change
+  # does not hold the image back.
   image:
     name: Build, smoke-test and scan image
-    needs: [test, k3s, chart]
+    needs: [changes, scan, test, k3s, chart]
+    if: >-
+      !cancelled() && !contains(needs.*.result, 'failure')
+      && needs.changes.outputs.image == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -225,29 +292,60 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
 
+  # On main, when a new image was published or the chart changed. After the image, so the
+  # chart's default image tag always resolves.
   publish-chart:
     name: Publish Helm chart to GHCR
-    # After the image, so the chart's default image tag always resolves.
-    needs: image
-    if: needs.image.outputs.publish == 'true'
+    needs: [changes, scan, test, k3s, chart, image]
+    if: >-
+      !cancelled() && !contains(needs.*.result, 'failure')
+      && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository_owner == 'opentooling'
+      && (needs.image.outputs.publish == 'true' || needs.changes.outputs.chart == 'true')
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: azure/setup-helm@v5
         with:
           version: ${{ env.HELM_VERSION }}
-      # Version: major.minor from Chart.yaml, patch = CI run number. appVersion, the default
-      # image tag, is the image built from this commit.
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # appVersion, the default image tag: the image built from this commit, or, when only the
+      # chart changed, the image of the last commit that changed what goes into the image (the
+      # same content), checked to exist.
+      - name: Image tag
+        id: image
+        env:
+          BUILT: ${{ needs.image.outputs.tag }}
+        run: |
+          if [ -n "$BUILT" ]; then
+            tag="$BUILT"
+          else
+            commit="$(git log -1 --format=%H -- src/main Dockerfile .dockerignore build.gradle.kts settings.gradle.kts gradle gradlew)"
+            tag="sha-${commit::7}"
+            if ! docker buildx imagetools inspect "$IMAGE_NAME:$tag" > /dev/null; then
+              echo "::error::$IMAGE_NAME:$tag (from ${commit::7}, the last commit that changed the image) was not published; run this workflow from main with workflow_dispatch to rebuild"
+              exit 1
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Chart image: $IMAGE_NAME:$tag"
+      # Version: major.minor from Chart.yaml, patch = CI run number.
       - name: Package and push
         env:
           REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           base="$(sed -n 's/^version: *\([0-9]*\.[0-9]*\)\..*/\1/p' "$CHART/Chart.yaml")"
           version="$base.${{ github.run_number }}"
-          helm package "$CHART" --version "$version" --app-version "${{ needs.image.outputs.tag }}" --destination "$RUNNER_TEMP"
+          helm package "$CHART" --version "$version" --app-version "${{ steps.image.outputs.tag }}" --destination "$RUNNER_TEMP"
           echo "$REGISTRY_PASSWORD" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
           helm push "$RUNNER_TEMP/chaos-operator-$version.tgz" "$CHART_REGISTRY"
           echo "::notice::Published $CHART_REGISTRY/chaos-operator $version"
