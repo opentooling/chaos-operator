@@ -29,7 +29,22 @@
     <fabric8.version>8.0.0</fabric8.version>
     <!-- fabric8 8.0.0 is built against Jackson 3.2; Spring Boot 4.2.0 would otherwise pin 3.1. -->
     <jackson-bom.version>3.2.3</jackson-bom.version>
+    <!-- Jackson 3.2 needs jackson-annotations 2.22 (JsonApplyView is new in 2.22). Spring Boot's
+         Jackson 2 BOM also manages jackson-annotations, at 2.21, and wins over the Jackson 3 BOM,
+         so the version is pinned here. Without it, serialising any of our classes fails with
+         NoClassDefFoundError: com/fasterxml/jackson/annotation/JsonApplyView. -->
+    <jackson-annotations.version>2.22</jackson-annotations.version>
   </properties>
+
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>com.fasterxml.jackson.core</groupId>
+        <artifactId>jackson-annotations</artifactId>
+        <version>${jackson-annotations.version}</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
 
   <dependencies>
     <dependency>
