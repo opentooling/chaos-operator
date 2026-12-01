@@ -160,7 +160,8 @@ removed while the operator is still running.
 ## Development
 
 ```console
-$ mvn verify                                   # build and run the tests
+$ ./gradlew build        # compile, unit tests, integration tests on fabric8's mock API server
+$ ./gradlew k3sTest      # end-to-end on a real k3s API server (needs Docker)
 $ helm lint charts/chaos-operator -f charts/chaos-operator/ci/openshift-values.yaml
 ```
 

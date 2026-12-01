@@ -1,5 +1,7 @@
-# The image build needs the Maven project only.
+# The image build needs the Gradle project and the main sources only.
 *
-!pom.xml
-!src/
-src/test/
+!gradlew
+!gradle/
+!settings.gradle.kts
+!build.gradle.kts
+!src/main/
