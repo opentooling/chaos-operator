@@ -168,7 +168,7 @@ $ helm lint charts/chaos-operator -f charts/chaos-operator/ci/openshift-values.y
 To run it against a cluster from your machine (your kubeconfig, no webhook TLS):
 
 ```console
-$ GREMLIN_API_KEY=… mvn spring-boot:run -Dspring-boot.run.arguments="--chaos.cluster-id=dev \
+$ GREMLIN_API_KEY=… ./gradlew bootRun --args="--chaos.cluster-id=dev \
     --chaos.operator-user=$(oc whoami) --chaos.leader-election=false --server.ssl.enabled=false --server.port=8443"
 ```
 
