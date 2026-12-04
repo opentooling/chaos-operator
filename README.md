@@ -254,6 +254,8 @@ or a pull request with its base:
 | Build, smoke-test and scan image | `src/main`, `Dockerfile`, `.dockerignore`, `.trivyignore`, the Gradle build |
 | Publish Helm chart | on `main`, when a new image was published or the chart changed |
 
-A change to `.github/workflows/ci.yml`, the weekly scheduled run and a manual run (Run workflow)
-run everything. A chart-only change publishes the chart with the image of the last commit that
+On `main` a push is compared with the last commit whose CI run succeeded, so the changes of a
+failed run are built and published by the next one. A change to `.github/workflows/ci.yml`, the
+weekly scheduled run and a manual run (Run workflow) run everything; a manual run on `main` also
+publishes the image and chart. A chart-only change publishes the chart with the image of the last commit that
 changed the image.

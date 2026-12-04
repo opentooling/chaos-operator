@@ -31,6 +31,9 @@ jobs:
   changes:
     name: What changed
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
       k3s: ${{ steps.filter.outputs.k3s }}
@@ -46,6 +49,9 @@ jobs:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          REF: ${{ github.ref }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           everything() {
             echo "$1: running everything."
@@ -53,7 +59,19 @@ jobs:
             exit 0
           }
           case "$EVENT" in
-            push) base="$BEFORE" ;;
+            push)
+              base="$BEFORE"
+              # On main, compare with the last commit whose run succeeded, not the one before:
+              # a failed run publishes nothing, and its changes must not be skipped next time.
+              if [ "$REF" = "refs/heads/main" ]; then
+                last="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" \
+                  --jq '.workflow_runs[0].head_sha // empty' || true)"
+                if [ -n "$last" ] && git merge-base --is-ancestor "$last" HEAD; then
+                  echo "Comparing with $last, the last commit on main whose CI run succeeded."
+                  base="$last"
+                fi
+              fi
+              ;;
             pull_request) base="$(git merge-base "$PR_BASE" HEAD || true)" ;;
             *) everything "Event $EVENT" ;;
           esac
@@ -202,7 +220,8 @@ jobs:
       contents: read
       packages: write
     env:
-      PUBLISH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository_owner == 'opentooling' }}
+      # Pushes to main, and manual runs on main (Run workflow), which rebuild everything.
+      PUBLISH: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && github.repository_owner == 'opentooling' }}
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       publish: ${{ env.PUBLISH }}
@@ -315,7 +334,8 @@ jobs:
     needs: [changes, scan, test, k3s, chart, image]
     if: >-
       !cancelled() && !contains(needs.*.result, 'failure')
-      && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository_owner == 'opentooling'
+      && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && github.ref == 'refs/heads/main' && github.repository_owner == 'opentooling'
       && (needs.image.outputs.publish == 'true' || needs.changes.outputs.chart == 'true')
     runs-on: ubuntu-latest
     permissions:
