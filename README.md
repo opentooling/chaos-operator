@@ -157,6 +157,25 @@ On OpenShift the service CA issues the webhook's certificate. Elsewhere set
 for the policy settings. Delete all experiments before uninstalling, so their finalizers are
 removed while the operator is still running.
 
+### Optional Kyverno policies
+
+If the cluster runs Kyverno (1.20 or later, for `policies.kyverno.io/v1` ValidatingPolicy), the
+chart can add organisational rules on top of the operator's tenancy checks. They are off by
+default; `--set kyverno.enabled=true` turns on both:
+
+- **Opt-in namespaces.** Experiments may only be created in namespaces labelled
+  `chaos.opentooling.io/enabled=true`, and may only target namespaces with that label, in either
+  experiment format. Label with `kubectl label namespace team-a chaos.opentooling.io/enabled=true`.
+- **Allowed time window.** In namespaces matching `kyverno.allowedWindow.namespaceSelector`
+  (default `env=prod`), experiments may only be created Monday to Friday, 10:00 to 16:00
+  Europe/London. Days, hours and time zone are values.
+
+Each can be turned off on its own (`kyverno.optIn.enabled`, `kyverno.allowedWindow.enabled`).
+They apply only when an experiment is created, so halting and deleting one is never blocked, and
+they leave privileged namespaces alone. They can only refuse more: which namespaces a team may
+target is still the operator's decision. To see what they would refuse before enforcing them,
+set `kyverno.validationActions={Audit}` and read Kyverno's policy reports.
+
 ## The Gremlin API key
 
 The operator sends `Authorization: Key <key>`, as Gremlin documents for API keys. The Secret must
@@ -251,6 +270,7 @@ or a pull request with its base:
 | Build, unit and integration tests | `src/main`, `src/test`, `src/integrationTest`, `examples`, the CRD, the Gradle build |
 | End-to-end tests on k3s | `src/main`, `src/k3sTest`, the CRD, the Gradle build |
 | Helm chart | `charts`, `.trivyignore` |
+| Kyverno policies on a real Kyverno (kind) | the policy template, `values.yaml`, the CRD, `hack/test-kyverno-policies.sh` |
 | Build, smoke-test and scan image | `src/main`, `Dockerfile`, `.dockerignore`, `.trivyignore`, the Gradle build |
 | Publish Helm chart | on `main`, when a new image was published or the chart changed |
 

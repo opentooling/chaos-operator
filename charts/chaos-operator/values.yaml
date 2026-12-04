@@ -86,6 +86,32 @@ webhook:
   failurePolicy: Fail
   timeoutSeconds: 10
 
+# Kyverno policies with organisational rules on top of the operator's tenancy checks. They can
+# only make it stricter: the operator still decides which namespaces a team may target. They need
+# Kyverno with policies.kyverno.io/v1 ValidatingPolicy (tested in CI with Kyverno 1.20), apply when
+# experiments are created (halting and deleting are never blocked), and leave privileged
+# namespaces alone.
+kyverno:
+  enabled: false
+  # [Deny] to enforce; [Audit] to see in policy reports what would be refused, first.
+  validationActions: [Deny]
+  # Experiments only in namespaces labelled <label>=true, and only against such namespaces.
+  optIn:
+    enabled: true
+    label: chaos.opentooling.io/enabled
+  # In namespaces matching namespaceSelector, experiments may only be created on these days
+  # (0 = Sunday … 6 = Saturday) between startHour and endHour (24-hour clock, end excluded), in
+  # timeZone.
+  allowedWindow:
+    enabled: true
+    namespaceSelector:
+      matchLabels:
+        env: prod
+    timeZone: Europe/London
+    days: [1, 2, 3, 4, 5]
+    startHour: 10
+    endHour: 16
+
 logLevel: info
 
 # The JVM sizes its heap from the container's memory limit.

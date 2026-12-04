@@ -22,6 +22,7 @@ env:
   CHART_REGISTRY: oci://ghcr.io/opentooling/charts
   CHART: charts/chaos-operator
   HELM_VERSION: v3.22.0
+  KYVERNO_VERSION: v1.20.0
   KUBECONFORM_VERSION: v0.8.0
 
 jobs:
@@ -38,6 +39,7 @@ jobs:
       code: ${{ steps.filter.outputs.code }}
       k3s: ${{ steps.filter.outputs.k3s }}
       chart: ${{ steps.filter.outputs.chart }}
+      kyverno: ${{ steps.filter.outputs.kyverno }}
       image: ${{ steps.filter.outputs.image }}
     steps:
       - uses: actions/checkout@v7
@@ -55,7 +57,7 @@ jobs:
         run: |
           everything() {
             echo "$1: running everything."
-            printf 'code=true\nk3s=true\nchart=true\nimage=true\n' >> "$GITHUB_OUTPUT"
+            printf 'code=true\nk3s=true\nchart=true\nkyverno=true\nimage=true\n' >> "$GITHUB_OUTPUT"
             exit 0
           }
           case "$EVENT" in
@@ -88,6 +90,8 @@ jobs:
             # k3s: what the operator runs and what the k3s tests themselves are.
             echo "k3s=$(any "^src/(main|k3sTest)/|^charts/chaos-operator/crds/|$build|$workflow")"
             echo "chart=$(any "^charts/|^\.trivyignore$|$workflow")"
+            # The optional Kyverno policies, on a real Kyverno.
+            echo "kyverno=$(any "^charts/chaos-operator/(templates/kyverno-policies\.yaml|values\.yaml|crds/)|^hack/test-kyverno-policies\.sh$|$workflow")"
             # The image: what goes into it, and what decides whether its scan passes.
             echo "image=$(any "^src/main/|^Dockerfile$|^\.dockerignore$|^\.trivyignore$|$build|$workflow")"
           } | tee -a "$GITHUB_OUTPUT"
@@ -207,11 +211,42 @@ jobs:
           exit-code: "1"
           trivyignores: .trivyignore
 
+  kyverno:
+    name: Kyverno policies on a real Kyverno
+    needs: changes
+    if: needs.changes.outputs.kyverno == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - uses: helm/kind-action@v1.15.2
+        with:
+          cluster_name: kyverno
+      - name: Install Kyverno ${{ env.KYVERNO_VERSION }} and the CRD
+        run: |
+          helm repo add kyverno https://kyverno.github.io/kyverno/ > /dev/null
+          chart="$(helm search repo kyverno/kyverno --versions -o json \
+            | jq -r --arg app "$KYVERNO_VERSION" '[.[] | select(.name == "kyverno/kyverno" and .app_version == $app)][0].version // empty')"
+          [ -n "$chart" ] || { echo "::error::no kyverno chart for $KYVERNO_VERSION"; exit 1; }
+          echo "Kyverno chart $chart"
+          helm install kyverno kyverno/kyverno -n kyverno --create-namespace --version "$chart" --wait --timeout 5m
+          kubectl apply -f "$CHART/crds/"
+          kubectl wait --for condition=established crd/gremlinexperiments.chaos.opentooling.io
+      - name: Allowed and refused experiments
+        run: hack/test-kyverno-policies.sh
+      - name: Kyverno state
+        if: failure()
+        run: |
+          kubectl get validatingpolicies -o yaml || true
+          kubectl -n kyverno logs -l app.kubernetes.io/component=admission-controller --tail 200 || true
+
   # Needs the test jobs to pass when they ran; a job skipped because its inputs didn't change
   # does not hold the image back.
   image:
     name: Build, smoke-test and scan image
-    needs: [changes, scan, test, k3s, chart]
+    needs: [changes, scan, test, k3s, chart, kyverno]
     if: >-
       !cancelled() && !contains(needs.*.result, 'failure')
       && needs.changes.outputs.image == 'true'
@@ -331,7 +366,7 @@ jobs:
   # chart's default image tag always resolves.
   publish-chart:
     name: Publish Helm chart to GHCR
-    needs: [changes, scan, test, k3s, chart, image]
+    needs: [changes, scan, test, k3s, chart, kyverno, image]
     if: >-
       !cancelled() && !contains(needs.*.result, 'failure')
       && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
