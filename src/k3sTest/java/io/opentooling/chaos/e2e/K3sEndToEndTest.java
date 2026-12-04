@@ -14,6 +14,8 @@ import io.fabric8.kubernetes.api.model.rbac.RoleBindingBuilder;
 import io.fabric8.kubernetes.client.Config;
 import io.fabric8.kubernetes.client.ConfigBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
+import io.fabric8.kubernetes.client.dsl.base.PatchContext;
+import io.fabric8.kubernetes.client.dsl.base.PatchType;
 import io.fabric8.kubernetes.client.KubernetesClientBuilder;
 import io.fabric8.kubernetes.client.KubernetesClientException;
 import io.opentooling.chaos.Json;
@@ -221,10 +223,10 @@ class K3sEndToEndTest {
       assertEquals("e2e-cluster", gremlin.created.get(0).path("targetDefinition").path("strategy").path("k8sObjects")
           .get(1).get("clusterId").asString());
 
-      admin.resources(GremlinExperiment.class).inNamespace("team-a").withName("orders").edit(x -> {
-        x.getSpec().halt = true;
-        return x;
-      });
+      // A merge patch, as kubectl patch sends: no resourceVersion, so no conflict with the
+      // operator writing the status at the same moment.
+      admin.resources(GremlinExperiment.class).inNamespace("team-a").withName("orders")
+          .patch(PatchContext.of(PatchType.JSON_MERGE), "{\"spec\":{\"halt\":true}}");
       awaitPhase("orders to halt", WAIT, () -> get("orders"), Phase.HALTED);
       assertEquals(List.of("attack-1"), gremlin.halted);
 

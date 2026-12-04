@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.fabric8.kubernetes.client.KubernetesClient;
+import io.fabric8.kubernetes.client.dsl.base.PatchContext;
+import io.fabric8.kubernetes.client.dsl.base.PatchType;
 import io.fabric8.kubernetes.client.server.mock.EnableKubernetesMockClient;
 import io.opentooling.chaos.kube.ExperimentController;
 import io.opentooling.chaos.kube.KubernetesExperimentStore;
@@ -96,10 +98,10 @@ class ExperimentControllerIT {
     client.resource(experiment("team-a", "halt", cpuAttack("team-a", "DEPLOYMENT", "checkout"), Map.of())).create();
     String attack = awaitPhase("halt", Phase.RUNNING).getStatus().attackId;
 
-    client.resources(GremlinExperiment.class).inNamespace("team-a").withName("halt").edit(gx -> {
-      gx.getSpec().halt = true;
-      return gx;
-    });
+    // A merge patch, as kubectl patch sends: no resourceVersion, so no conflict with the
+    // operator writing the status at the same moment.
+    client.resources(GremlinExperiment.class).inNamespace("team-a").withName("halt")
+        .patch(PatchContext.of(PatchType.JSON_MERGE), "{\"spec\":{\"halt\":true}}");
     GremlinExperiment gx = awaitPhase("halt", Phase.HALTED);
     assertTrue(gx.getStatus().message.contains("spec.halt"), gx.getStatus().message);
     assertEquals(List.of(attack), gremlin.halted);
