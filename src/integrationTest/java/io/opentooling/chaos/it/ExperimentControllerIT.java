@@ -108,7 +108,11 @@ class ExperimentControllerIT {
     assertEquals("Attacks", gremlin.apis.get(gremlin.apis.size() - 1));
     assertEquals("it-cluster", gremlin.created.get(gremlin.created.size() - 1).path("attackConfiguration").path("targets")
         .get(0).path("targetingStrategy").path("names").get(0).get("clusterId").asString());
-    assertEquals(1, gx.getStatus().targets.size());
+    // Every target is the named Deployment. (Not a count: fabric8's mock server applies merge
+    // patches with Jackson's updating reader, which appends to lists where a real API server
+    // replaces them; the k3s test checks the exact list on a real one.)
+    assertTrue(gx.getStatus().targets.stream().allMatch(t -> "team-a".equals(t.namespace()) && "checkout".equals(t.name())),
+        String.valueOf(gx.getStatus().targets));
   }
 
   @Test
