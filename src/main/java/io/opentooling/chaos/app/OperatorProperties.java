@@ -23,6 +23,15 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param leaderElection use a lease so only one replica runs attacks
  * @param leaseNamespace namespace of the lease (the operator's own)
  * @param identity this replica's name in the lease (the pod name)
+ * @param httpsProxy HTTP proxy for Gremlin API calls, e.g. http://squid.example:3128; defaults to
+ *     HTTPS_PROXY
+ * @param noProxy hosts reached without the proxy, NO_PROXY form; defaults to NO_PROXY
+ * @param proxyUsername proxy user (CHAOS_PROXY_USERNAME), if the proxy needs one
+ * @param proxyPassword proxy password (CHAOS_PROXY_PASSWORD)
+ * @param trustedCaFiles PEM files of CAs to trust for Gremlin API calls in addition to the JVM's,
+ *     e.g. the CA of a TLS-inspecting proxy
+ * @param kubernetesApiViaProxy send Kubernetes API calls through HTTPS_PROXY as well; off, so the
+ *     in-cluster API server is always reached directly whatever proxy variables the pod has
  */
 @ConfigurationProperties("chaos")
 public record OperatorProperties(
@@ -39,4 +48,10 @@ public record OperatorProperties(
     String operatorUser,
     @DefaultValue("true") boolean leaderElection,
     @DefaultValue("default") String leaseNamespace,
-    @DefaultValue("chaos-operator") String identity) {}
+    @DefaultValue("chaos-operator") String identity,
+    String httpsProxy,
+    String noProxy,
+    String proxyUsername,
+    String proxyPassword,
+    @DefaultValue List<String> trustedCaFiles,
+    @DefaultValue("false") boolean kubernetesApiViaProxy) {}

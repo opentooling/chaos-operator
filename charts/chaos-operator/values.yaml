@@ -45,6 +45,28 @@ policy:
 # How often running attacks are checked in Gremlin.
 pollInterval: 15s
 
+# Calls to the Gremlin API (api.gremlin.com) are the operator's only outbound traffic. The
+# Kubernetes API is always reached directly, whatever proxy variables the pod has.
+proxy:
+  # An HTTP proxy, e.g. http://squid.example:3128. Empty: the pod's HTTPS_PROXY, if any (an
+  # OpenShift cluster-wide proxy sets it). Put credentials in existingSecret, not in this URL.
+  httpsProxy: ""
+  # Hosts reached without the proxy, NO_PROXY form. Empty: the pod's NO_PROXY.
+  noProxy: ""
+  # A Secret with keys `username` and `password`, if the proxy needs a login (Basic).
+  existingSecret: ""
+
+# CAs to trust for calls to the Gremlin API, in addition to the JVM's own: the CA a
+# TLS-inspecting (SSL bump) proxy re-signs api.gremlin.com with. A changed bundle is picked up
+# without a restart.
+trustedCA:
+  # An existing ConfigMap with a PEM bundle under `key`.
+  configMap: ""
+  key: ca-bundle.crt
+  # OpenShift: create a ConfigMap the cluster keeps filled with its trusted CA bundle (the
+  # cluster-wide proxy's trustedCA plus the system CAs). Used instead of configMap.
+  openshiftInjected: false
+
 tenantRoles:
   # Aggregate GremlinExperiment permissions into the built-in admin, edit and view roles, so
   # whoever can edit a namespace can run experiments in it (and target it from another

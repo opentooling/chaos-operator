@@ -9,3 +9,6 @@ webhook:
       name: internal-ca
 tenantRoles:
   aggregate: false
+trustedCA:
+  configMap: corporate-ca
+  key: ssl-bump-ca.pem

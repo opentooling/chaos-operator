@@ -39,5 +39,10 @@ management:
 
 chaos:
   api-key: ${GREMLIN_API_KEY:}
+  # Outbound proxy for Gremlin API calls: the pod's usual variables unless set otherwise.
+  https-proxy: ${HTTPS_PROXY:${https_proxy:}}
+  no-proxy: ${NO_PROXY:${no_proxy:}}
+  proxy-username: ${CHAOS_PROXY_USERNAME:}
+  proxy-password: ${CHAOS_PROXY_PASSWORD:}
   lease-namespace: ${POD_NAMESPACE:default}
   identity: ${HOSTNAME:chaos-operator}

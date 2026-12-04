@@ -145,7 +145,34 @@ On OpenShift the service CA issues the webhook's certificate. Elsewhere set
 for the policy settings. Delete all experiments before uninstalling, so their finalizers are
 removed while the operator is still running.
 
-## Assumptions and limits
+## Outbound proxy and TLS inspection
+
+The operator's only outbound traffic is to the Gremlin API. It goes through an HTTP proxy if
+there is one: `proxy.httpsProxy`, or else the pod's `HTTPS_PROXY` (an OpenShift cluster-wide
+proxy sets it), except for hosts in `proxy.noProxy` / `NO_PROXY`. The Kubernetes API is always
+reached directly, whatever proxy variables the pod has.
+
+If the proxy inspects TLS (Squid's SSL bump), it re-signs api.gremlin.com with its own CA, and the
+operator must trust that CA. Give it in `trustedCA`; it is added to the JVM's CAs, not instead of
+them, and a changed bundle is picked up without a restart:
+
+```yaml
+proxy:
+  httpsProxy: http://squid.example.internal:3128
+  noProxy: .svc,.cluster.local
+  existingSecret: squid-login        # keys username, password; only if the proxy needs a login
+trustedCA:
+  openshiftInjected: true            # OpenShift: the cluster's trusted CA bundle, kept current
+  # configMap: corporate-ca          # or your own ConfigMap with the CA in PEM
+  # key: ca-bundle.crt
+```
+
+Without the CA, Gremlin calls fail with a TLS handshake error that names `trustedCA`, and the
+experiments wait in `Pending` and retry rather than failing. A proxy refusing the login (407) is
+retried the same way. The Gremlin agents and Chao make their own connections to Gremlin; set
+their proxy and CA in the Gremlin chart.
+
+
 
 - **This governs what is submitted from the cluster**, not the Gremlin web app. People with
   their own Gremlin accounts can still attack anything their Gremlin role allows. Keep those

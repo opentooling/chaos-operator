@@ -159,6 +159,12 @@ jobs:
           grep -q -- '--chaos.protected-namespaces=openshift-\*,kube-\*,default,chaos-operator,gremlin' openshift.yaml
           grep -q -- '--chaos.operator-user=system:serviceaccount:chaos-operator:g-chaos-operator' openshift.yaml
           grep -q 'rbac.authorization.k8s.io/aggregate-to-edit: "true"' openshift.yaml
+          # Outbound proxy and the SSL-bump CA (OpenShift-injected bundle), with a proxy login.
+          grep -q -- '--chaos.https-proxy=http://squid.example.internal:3128' openshift.yaml
+          grep -q -- '--chaos.trusted-ca-files=/etc/chaos-operator/trusted-ca/ca-bundle.crt' openshift.yaml
+          grep -q 'config.openshift.io/inject-trusted-cabundle: "true"' openshift.yaml
+          grep -q 'name: CHAOS_PROXY_PASSWORD' openshift.yaml
+          grep -q -- '-Djdk.http.auth.tunneling.disabledSchemes=' openshift.yaml
       - name: Validate rendered manifests
         run: |
           curl -fsSL "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz" \
@@ -238,18 +244,23 @@ jobs:
       # leader election keeps retrying; the pod must still become ready and serve the webhook.
       - name: Smoke-test readiness, probes and the webhook, the way the chart runs it
         run: |
-          mkdir -p "$RUNNER_TEMP/certs"
+          mkdir -p "$RUNNER_TEMP/certs" "$RUNNER_TEMP/trusted-ca"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=chaos-operator-webhook" \
             -keyout "$RUNNER_TEMP/certs/tls.key" -out "$RUNNER_TEMP/certs/tls.crt"
-          chmod 644 "$RUNNER_TEMP/certs/"*
+          cp src/test/resources/tls/bump-ca.pem "$RUNNER_TEMP/trusted-ca/ca-bundle.crt"
+          chmod 644 "$RUNNER_TEMP/certs/"* "$RUNNER_TEMP/trusted-ca/"*
+          # Also with a proxy and an extra CA bundle, as for an SSL-bump proxy.
           docker run -d --name operator --user 1000650000:0 --read-only --tmpfs /tmp \
-            -v "$RUNNER_TEMP/certs:/certs:ro" -p 9443:9443 -p 8081:8081 \
+            -v "$RUNNER_TEMP/certs:/certs:ro" -v "$RUNNER_TEMP/trusted-ca:/etc/chaos-operator/trusted-ca:ro" \
+            -e HTTPS_PROXY=http://squid.example.internal:3128 -e NO_PROXY=.svc,10.0.0.0/8 \
+            -p 9443:9443 -p 8081:8081 \
             -e GREMLIN_API_KEY=not-a-key -e POD_NAMESPACE=chaos-operator -e HOSTNAME=smoke \
             -e JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError" \
             chaos-operator:ci \
             --chaos.cluster-id=ci --chaos.operator-user=system:serviceaccount:chaos-operator:chaos-operator \
             --chaos.protected-namespaces=openshift-*,kube-*,default --chaos.max-duration=30m \
-            --chaos.leader-election=true --logging.level.io.opentooling=INFO
+            --chaos.leader-election=true --logging.level.io.opentooling=INFO \
+            --chaos.trusted-ca-files=/etc/chaos-operator/trusted-ca/ca-bundle.crt
           ready=""
           for i in $(seq 1 60); do
             if curl -fsS http://localhost:8081/actuator/health/readiness; then ready=yes; echo; break; fi
@@ -261,10 +272,15 @@ jobs:
             https://localhost:9443/mutate-chaos-opentooling-io-v1alpha1-gremlinexperiment \
             -d '{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","request":{"uid":"smoke","operation":"DELETE"}}' || true)"
           echo "$webhook"
-          echo "--- container logs:"; docker logs operator 2>&1 | tail -80
+          logs="$(docker logs operator 2>&1)"
+          echo "--- container logs:"; echo "$logs" | tail -80
           docker rm -f operator > /dev/null
           test -n "$ready" || { echo "::error::the operator never became ready"; exit 1; }
           echo "$webhook" | grep -q '"allowed":true' || { echo "::error::the webhook did not answer over TLS"; exit 1; }
+          echo "$logs" | grep -q 'Gremlin API calls go via proxy squid.example.internal' \
+            || { echo "::error::HTTPS_PROXY was not picked up for Gremlin API calls"; exit 1; }
+          echo "$logs" | grep -q 'trusting the CAs in \[/etc/chaos-operator/trusted-ca/ca-bundle.crt\]' \
+            || { echo "::error::the trusted CA bundle was not picked up"; exit 1; }
       - name: Trivy vulnerability scan (fails on fixable high/critical)
         uses: aquasecurity/trivy-action@v0.36.0
         with:

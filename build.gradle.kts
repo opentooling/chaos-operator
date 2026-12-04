@@ -60,6 +60,13 @@ testing {
     suites {
         val test by getting(JvmTestSuite::class) {
             useJUnitJupiter()
+            targets.all {
+                testTask.configure {
+                    // Proxy Basic auth on CONNECT, as the chart enables it for the operator
+                    // (GremlinThroughProxyTest).
+                    systemProperty("jdk.http.auth.tunneling.disabledSchemes", "")
+                }
+            }
         }
 
         // Against fabric8's in-process mock API server (CRUD mode): the Kubernetes layer and the

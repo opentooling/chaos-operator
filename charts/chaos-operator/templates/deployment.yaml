@@ -54,6 +54,15 @@ spec:
             - --chaos.poll-interval={{ .Values.pollInterval }}
             - --chaos.operator-user=system:serviceaccount:{{ .Release.Namespace }}:{{ include "chaos-operator.fullname" . }}
             - --chaos.leader-election=true
+            {{- with .Values.proxy.httpsProxy }}
+            - --chaos.https-proxy={{ . }}
+            {{- end }}
+            {{- with .Values.proxy.noProxy }}
+            - --chaos.no-proxy={{ . }}
+            {{- end }}
+            {{- if include "chaos-operator.trustedCAConfigMap" . }}
+            - --chaos.trusted-ca-files=/etc/chaos-operator/trusted-ca/{{ include "chaos-operator.trustedCAKey" . }}
+            {{- end }}
             - --logging.level.io.opentooling={{ .Values.logLevel | upper }}
           env:
             - name: GREMLIN_API_KEY
@@ -67,8 +76,16 @@ spec:
             - name: HOSTNAME
               valueFrom:
                 fieldRef: {fieldPath: metadata.name}
+            {{- with .Values.proxy.existingSecret }}
+            - name: CHAOS_PROXY_USERNAME
+              valueFrom:
+                secretKeyRef: {name: {{ . }}, key: username}
+            - name: CHAOS_PROXY_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ . }}, key: password}
+            {{- end }}
             - name: JAVA_TOOL_OPTIONS
-              value: {{ .Values.javaOptions | quote }}
+              value: {{ include "chaos-operator.javaOptions" . | quote }}
           ports:
             - {name: webhook, containerPort: 9443, protocol: TCP}
             - {name: probes, containerPort: 8081, protocol: TCP}
@@ -96,7 +113,17 @@ spec:
             # The root filesystem is read-only; the embedded web server needs a temp directory.
             - name: tmp
               mountPath: /tmp
+            {{- if include "chaos-operator.trustedCAConfigMap" . }}
+            - name: trusted-ca
+              mountPath: /etc/chaos-operator/trusted-ca
+              readOnly: true
+            {{- end }}
       volumes:
+        {{- with include "chaos-operator.trustedCAConfigMap" . }}
+        - name: trusted-ca
+          configMap:
+            name: {{ . }}
+        {{- end }}
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi

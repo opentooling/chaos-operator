@@ -11,6 +11,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.function.Supplier;
+import io.opentooling.chaos.net.OutboundHttp;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 
@@ -23,13 +25,19 @@ public class GremlinClient implements GremlinApi {
   private final String baseUrl;
   private final String apiKey;
   private final String teamId;
-  private final HttpClient http;
+  private final Supplier<HttpClient> http;
 
+  /** A client that connects directly, with the JVM's CAs. */
   public GremlinClient(String baseUrl, String apiKey, String teamId) {
+    this(baseUrl, apiKey, teamId, new OutboundHttp(OutboundHttp.Settings.direct()));
+  }
+
+  /** A client whose connections (proxy, trusted CAs) come from {@code http}. */
+  public GremlinClient(String baseUrl, String apiKey, String teamId, Supplier<HttpClient> http) {
     this.baseUrl = (baseUrl == null || baseUrl.isEmpty() ? DEFAULT_BASE_URL : baseUrl).replaceAll("/+$", "");
     this.apiKey = apiKey;
     this.teamId = teamId;
-    this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    this.http = http;
   }
 
   private record Paths(String create, String get, String halt, String haltMethod) {}
@@ -94,17 +102,30 @@ public class GremlinClient implements GremlinApi {
     }
     HttpResponse<String> res;
     try {
-      res = http.send(req.build(), HttpResponse.BodyHandlers.ofString());
+      res = http.get().send(req.build(), HttpResponse.BodyHandlers.ofString());
+    } catch (javax.net.ssl.SSLHandshakeException e) {
+      throw new GremlinApiException("calling Gremlin: TLS handshake failed (" + e.getMessage() + "). If outbound"
+          + " TLS goes through an inspecting proxy (SSL bump), trust its CA: chart value trustedCA", e);
     } catch (IOException e) {
+      if (String.valueOf(e.getMessage()).contains("too many authentication attempts")) {
+        // The JDK's answer when the proxy keeps refusing the credentials it was given.
+        throw new GremlinApiException(407, "the proxy refused the credentials (" + e.getMessage()
+            + "); check chart value proxy.existingSecret");
+      }
       throw new GremlinApiException("calling Gremlin: " + e.getMessage(), e);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new GremlinApiException("interrupted calling Gremlin", e);
     }
-    if (res.statusCode() < 200 || res.statusCode() > 299) {
-      throw new GremlinApiException(res.statusCode(), truncate(res.body().strip()));
+    String text = res.body() == null ? "" : res.body();
+    if (res.statusCode() == 407) {
+      throw new GremlinApiException(407, "the proxy requires credentials, or refused the ones given"
+          + " (chart value proxy.existingSecret)");
     }
-    return res.body();
+    if (res.statusCode() < 200 || res.statusCode() > 299) {
+      throw new GremlinApiException(res.statusCode(), truncate(text.strip()));
+    }
+    return text;
   }
 
   /**

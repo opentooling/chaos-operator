@@ -1,0 +1,12 @@
+{{- if .Values.trustedCA.openshiftInjected }}
+# OpenShift fills this with the cluster's trusted CA bundle (ca-bundle.crt): the CAs of the
+# cluster-wide proxy configuration plus the system CAs, and keeps it up to date.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "chaos-operator.trustedCAConfigMap" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "chaos-operator.labels" . | nindent 4 }}
+    config.openshift.io/inject-trusted-cabundle: "true"
+{{- end }}

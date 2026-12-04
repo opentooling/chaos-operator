@@ -1,5 +1,6 @@
 package io.opentooling.chaos.app;
 
+import io.fabric8.kubernetes.client.Config;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientBuilder;
 import io.opentooling.chaos.admission.Admission;
@@ -7,6 +8,7 @@ import io.opentooling.chaos.gremlin.GremlinClient;
 import io.opentooling.chaos.kube.ExperimentController;
 import io.opentooling.chaos.kube.KubernetesExperimentStore;
 import io.opentooling.chaos.kube.SubjectAccessReviewChecker;
+import io.opentooling.chaos.net.OutboundHttp;
 import io.opentooling.chaos.policy.Policy;
 import io.opentooling.chaos.policy.PolicyConfig;
 import io.opentooling.chaos.reconcile.Reconciler;
@@ -41,14 +43,32 @@ public class OperatorConfiguration {
     return new Policy(config);
   }
 
+  /**
+   * The Kubernetes client. fabric8 would otherwise send API calls through HTTPS_PROXY (an
+   * OpenShift cluster-wide proxy sets it in every pod), and a TLS-inspecting proxy would break
+   * them: the in-cluster API server is reached directly unless chaos.kubernetes-api-via-proxy.
+   */
   @Bean(destroyMethod = "close")
-  KubernetesClient kubernetesClient() {
-    return new KubernetesClientBuilder().build();
+  KubernetesClient kubernetesClient(OperatorProperties p) {
+    Config config = Config.autoConfigure(null);
+    if (!p.kubernetesApiViaProxy()) {
+      config.setHttpProxy(null);
+      config.setHttpsProxy(null);
+    }
+    return new KubernetesClientBuilder().withConfig(config).build();
   }
 
   @Bean
-  GremlinClient gremlinClient(OperatorProperties p) {
-    return new GremlinClient(p.apiUrl(), p.apiKey(), p.teamId());
+  OutboundHttp outboundHttp(OperatorProperties p) {
+    OutboundHttp http = new OutboundHttp(new OutboundHttp.Settings(
+        p.httpsProxy(), p.noProxy(), p.proxyUsername(), p.proxyPassword(), p.trustedCaFiles()));
+    LOG.info("Gremlin API calls go {}", http.describe());
+    return http;
+  }
+
+  @Bean
+  GremlinClient gremlinClient(OperatorProperties p, OutboundHttp http) {
+    return new GremlinClient(p.apiUrl(), p.apiKey(), p.teamId(), http);
   }
 
   @Bean
