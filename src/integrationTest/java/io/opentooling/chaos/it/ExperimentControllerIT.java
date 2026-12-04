@@ -94,6 +94,24 @@ class ExperimentControllerIT {
   }
 
   @Test
+  void runsTheGremlinWebAppFormat() {
+    String webApp = """
+        {"attackConfiguration": {
+           "command": {"infraCommandType": "cpu", "infraCommandArgs": {"cliArgs": ["cpu", "-l", "60"]}},
+           "sampling": {"type": "Even", "percent": 100},
+           "targets": [{"targetingStrategy": {"type": "Kubernetes", "isAll": false,
+             "names": [{"kind": "DEPLOYMENT", "name": "checkout", "namespace": "team-a", "owningTeamId": "t"}]}}]},
+         "includeNewTargets": true}
+        """;
+    client.resource(experiment("team-a", "web-app", webApp, Map.of())).create();
+    GremlinExperiment gx = awaitPhase("web-app", Phase.RUNNING);
+    assertEquals("Attacks", gremlin.apis.get(gremlin.apis.size() - 1));
+    assertEquals("it-cluster", gremlin.created.get(gremlin.created.size() - 1).path("attackConfiguration").path("targets")
+        .get(0).path("targetingStrategy").path("names").get(0).get("clusterId").asString());
+    assertEquals(1, gx.getStatus().targets.size());
+  }
+
+  @Test
   void specHaltStopsTheAttack() {
     client.resource(experiment("team-a", "halt", cpuAttack("team-a", "DEPLOYMENT", "checkout"), Map.of())).create();
     String attack = awaitPhase("halt", Phase.RUNNING).getStatus().attackId;

@@ -125,7 +125,7 @@ public final class Reconciler {
     }
 
     JsonNode body = exp.spec().experiment;
-    if (api.equals(Apis.KUBERNETES)) {
+    if (api.equals(Apis.KUBERNETES) || api.equals(Apis.ATTACKS)) {
       List<Target> resolved = null;
       if (!decision.privileged()) {
         try {
@@ -136,7 +136,7 @@ public final class Reconciler {
         }
         decision = decision.withTargets(resolved);
       }
-      body = Policy.normalise(body, policy.config().clusterId(), resolved);
+      body = Policy.normalise(api, body, policy.config().clusterId(), resolved);
     }
 
     // Record that a launch is under way before sending, so a crash mid-send is noticed rather

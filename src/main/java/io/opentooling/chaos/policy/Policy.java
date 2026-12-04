@@ -38,6 +38,13 @@ public final class Policy {
   private static final List<String> TARGET_DEFINITION = List.of("strategy");
   private static final List<String> STRATEGY = List.of("k8sObjects", "containerSelection", "count", "percentage");
   private static final List<String> K8S_OBJECT = List.of("clusterId", "uid", "namespace", "name", "kind");
+  // The attacks API (attackConfiguration), as the Gremlin web app generates it.
+  private static final List<String> ATTACKS_TOP_LEVEL = List.of("attackConfiguration", "includeNewTargets");
+  private static final List<String> ATTACK_CONFIGURATION = List.of("command", "sampling", "targets");
+  private static final List<String> SAMPLING = List.of("type", "percent", "count");
+  private static final List<String> ATTACK_TARGET = List.of("targetingStrategy");
+  private static final List<String> KUBERNETES_STRATEGY = List.of("type", "isAll", "containerSelection", "names");
+  private static final List<String> ATTACK_NAME = List.of("clusterId", "kind", "name", "namespace", "owningTeamId");
 
   private final PolicyConfig config;
 
@@ -51,93 +58,46 @@ public final class Policy {
 
   /** Applies the policy. Throws {@link PolicyDenied} to refuse; anything else is a failure to decide. */
   public Decision evaluate(Request req, AccessChecker access) throws Exception {
-    String api = req.api() == null || req.api().isEmpty() ? Apis.KUBERNETES : req.api();
-    if (!Apis.ALL.contains(api)) {
-      throw new PolicyDenied("unknown api \"" + api + "\"");
-    }
     JsonNode body = req.experiment();
     if (body == null || !body.isObject()) {
       throw new PolicyDenied("spec.experiment must be a JSON object");
+    }
+    String api = req.api() == null || req.api().isEmpty() ? Apis.detect(body) : req.api();
+    if (!Apis.ALL.contains(api)) {
+      throw new PolicyDenied("unknown api \"" + api + "\"");
     }
     Duration requested = req.maxDuration() == null ? Duration.ZERO : req.maxDuration();
 
     if (config.isPrivileged(req.namespace())) {
       Duration max = requested.isZero() ? config.maxDuration() : requested;
-      List<Target> targets = List.of();
-      if (api.equals(Apis.KUBERNETES)) {
-        // Best effort, for the status only: privileged experiments are not restricted.
-        targets = k8sObjects(body, false, new ArrayList<>());
-      }
+      // Best effort, for the status only: privileged experiments are not restricted.
+      List<Target> targets = objectRefs(api, body, false, new ArrayList<>()).stream().map(ObjectRef::target).toList();
       return new Decision(true, targets, namespacesOf(targets), max);
     }
 
     List<String> reasons = new ArrayList<>();
-    if (!api.equals(Apis.KUBERNETES)) {
-      throw new PolicyDenied(
-          "api " + api + " can target hosts and containers outside your namespaces and is only allowed in"
-              + " privileged namespaces; use api Kubernetes");
+    List<ObjectRef> refs;
+    switch (api) {
+      case Apis.KUBERNETES -> refs = checkKubernetesFormat(body, reasons);
+      case Apis.ATTACKS -> refs = checkAttacksFormat(body, reasons);
+      default -> throw new PolicyDenied("api " + api + " can target hosts and containers outside your namespaces and is"
+          + " only allowed in privileged namespaces");
     }
-
-    unknownFields("spec.experiment", body, TOP_LEVEL, reasons);
-
-    JsonNode impact = body.get("impactDefinition");
-    if (impact == null || !impact.isObject()) {
-      reasons.add("spec.experiment.impactDefinition must be an object");
-    } else if (!config.allowedImpacts().isEmpty()) {
-      String type = impactType(impact);
-      if (type == null) {
-        reasons.add("spec.experiment.impactDefinition has no commandType or type, so it cannot be checked"
-            + " against the allowed impacts " + config.allowedImpacts());
-      } else if (config.allowedImpacts().stream().noneMatch(type::equalsIgnoreCase)) {
-        reasons.add("impact \"" + type + "\" is not allowed in tenant namespaces; allowed: " + config.allowedImpacts());
-      }
-    }
-
-    JsonNode targetDef = body.get("targetDefinition");
-    if (targetDef == null || !targetDef.isObject()) {
-      reasons.add("spec.experiment.targetDefinition must be an object");
+    if (refs == null) {
       throw new PolicyDenied(reasons);
     }
-    unknownFields("spec.experiment.targetDefinition", targetDef, TARGET_DEFINITION, reasons);
-    JsonNode strategy = targetDef.get("strategy");
-    if (strategy == null || !strategy.isObject()) {
-      reasons.add("spec.experiment.targetDefinition.strategy must be an object");
-      throw new PolicyDenied(reasons);
-    }
-    unknownFields("spec.experiment.targetDefinition.strategy", strategy, STRATEGY, reasons);
-    for (String k : List.of("count", "percentage")) {
-      JsonNode v = strategy.get(k);
-      if (v == null) {
-        continue;
-      }
-      if (!v.isIntegralNumber() || !v.canConvertToLong() || v.longValue() < 0) {
-        reasons.add("targetDefinition.strategy." + k + " must be a whole number");
-        continue;
-      }
-      if (k.equals("percentage") && config.maxPercentage() > 0 && v.longValue() > config.maxPercentage()) {
-        reasons.add("targetDefinition.strategy.percentage may be at most " + config.maxPercentage()
-            + " in tenant namespaces");
-      }
-    }
 
-    List<String> objectErrors = new ArrayList<>();
-    List<Target> targets = k8sObjects(body, true, objectErrors);
-    reasons.addAll(objectErrors);
-    if (targets.isEmpty() && objectErrors.isEmpty()) {
-      reasons.add("spec.experiment.targetDefinition.strategy.k8sObjects must name at least one object");
-    }
-    for (int i = 0; i < targets.size(); i++) {
-      JsonNode raw = strategy.get("k8sObjects").get(i);
-      JsonNode id = raw.get("clusterId");
-      if (id != null && id.isString() && !id.stringValue().isEmpty() && !id.stringValue().equals(config.clusterId())) {
-        reasons.add("k8sObjects[" + i + "] targets cluster \"" + id.stringValue()
+    for (ObjectRef r : refs) {
+      if (r.clusterId() != null && !r.clusterId().isEmpty() && !r.clusterId().equals(config.clusterId())) {
+        reasons.add(r.where() + " targets cluster \"" + r.clusterId()
             + "\"; experiments here may only target this cluster (\"" + config.clusterId() + "\")");
       }
-      if (config.isProtected(targets.get(i).namespace())) {
-        reasons.add("k8sObjects[" + i + "]: namespace " + targets.get(i).namespace()
+      if (config.isProtected(r.target().namespace())) {
+        reasons.add(r.where() + ": namespace " + r.target().namespace()
             + " is protected and cannot be targeted from a tenant namespace");
       }
     }
+    List<Target> targets = refs.stream().map(ObjectRef::target).toList();
 
     Duration max = requested;
     if (max.isZero()) {
@@ -176,34 +136,200 @@ public final class Policy {
     return new Decision(false, targets, namespaces, max);
   }
 
+  /** A Kubernetes object named in the experiment, where it was named, and the cluster it names. */
+  private record ObjectRef(String where, Target target, String clusterId) {}
+
   /**
-   * Reads targetDefinition.strategy.k8sObjects. With strict set, every entry must be a
-   * well-formed reference to a kind in {@link Kinds}, using only the known fields, and any error
-   * means no targets are returned.
+   * The Kubernetes attack API's format (POST /kubernetes/attacks/new): impactDefinition, and
+   * targetDefinition.strategy.k8sObjects. Returns the objects, or null if the layout is too broken
+   * to go on (reasons say why).
    */
-  private static List<Target> k8sObjects(JsonNode body, boolean strict, List<String> errors) {
-    JsonNode list = body.path("targetDefinition").path("strategy").get("k8sObjects");
-    if (list == null || !list.isArray()) {
-      if (strict && list != null) {
-        errors.add("spec.experiment.targetDefinition.strategy.k8sObjects must be a list");
-      }
-      return List.of();
+  private List<ObjectRef> checkKubernetesFormat(JsonNode body, List<String> reasons) {
+    unknownFields("spec.experiment", body, TOP_LEVEL, reasons);
+    JsonNode impact = body.get("impactDefinition");
+    if (impact == null || !impact.isObject()) {
+      reasons.add("spec.experiment.impactDefinition must be an object");
+    } else {
+      checkImpact("spec.experiment.impactDefinition", impact, reasons);
     }
-    List<Target> targets = new ArrayList<>();
-    int before = errors.size();
-    for (int i = 0; i < list.size(); i++) {
-      JsonNode obj = list.get(i);
-      if (!obj.isObject()) {
-        errors.add("k8sObjects[" + i + "] must be an object");
+    JsonNode targetDef = body.get("targetDefinition");
+    if (targetDef == null || !targetDef.isObject()) {
+      reasons.add("spec.experiment.targetDefinition must be an object");
+      return null;
+    }
+    unknownFields("spec.experiment.targetDefinition", targetDef, TARGET_DEFINITION, reasons);
+    JsonNode strategy = targetDef.get("strategy");
+    if (strategy == null || !strategy.isObject()) {
+      reasons.add("spec.experiment.targetDefinition.strategy must be an object");
+      return null;
+    }
+    unknownFields("spec.experiment.targetDefinition.strategy", strategy, STRATEGY, reasons);
+    checkWholeNumbers("targetDefinition.strategy", strategy, List.of("count", "percentage"), "percentage", reasons);
+
+    int before = reasons.size();
+    List<ObjectRef> refs = objectRefs(Apis.KUBERNETES, body, true, reasons);
+    if (refs.isEmpty() && reasons.size() == before) {
+      reasons.add("spec.experiment.targetDefinition.strategy.k8sObjects must name at least one object");
+    }
+    return refs;
+  }
+
+  /**
+   * The attacks API's format (POST /attacks), as the Gremlin web app's experiment builder generates
+   * it: attackConfiguration with command, sampling and targets. Tenants may use it when every
+   * target is a list of named Kubernetes objects; anything that could reach further (all objects,
+   * hosts, containers, services, selectors, unknown fields) is refused.
+   */
+  private List<ObjectRef> checkAttacksFormat(JsonNode body, List<String> reasons) {
+    unknownFields("spec.experiment", body, ATTACKS_TOP_LEVEL, reasons);
+    JsonNode config = body.get("attackConfiguration");
+    if (config == null || !config.isObject()) {
+      reasons.add("spec.experiment.attackConfiguration must be an object");
+      return null;
+    }
+    String where = "spec.experiment.attackConfiguration";
+    unknownFields(where, config, ATTACK_CONFIGURATION, reasons);
+    JsonNode command = config.get("command");
+    if (command == null || !command.isObject()) {
+      reasons.add(where + ".command must be an object");
+    } else {
+      checkImpact(where + ".command", command, reasons);
+    }
+    JsonNode sampling = config.get("sampling");
+    if (sampling != null) {
+      if (!sampling.isObject()) {
+        reasons.add(where + ".sampling must be an object");
+      } else {
+        unknownFields(where + ".sampling", sampling, SAMPLING, reasons);
+        JsonNode type = sampling.get("type");
+        if (type != null && !type.isString()) {
+          reasons.add(where + ".sampling.type must be a string");
+        }
+        checkWholeNumbers("attackConfiguration.sampling", sampling, List.of("count", "percent"), "percent", reasons);
+      }
+    }
+    JsonNode targets = config.get("targets");
+    if (targets == null || !targets.isArray() || targets.isEmpty()) {
+      reasons.add(where + ".targets must be a list of at least one target");
+      return null;
+    }
+    for (int i = 0; i < targets.size(); i++) {
+      String t = where + ".targets[" + i + "]";
+      JsonNode target = targets.get(i);
+      if (!target.isObject()) {
+        reasons.add(t + " must be an object");
         continue;
       }
-      String where = "k8sObjects[" + i + "]";
+      unknownFields(t, target, ATTACK_TARGET, reasons);
+      JsonNode strategy = target.get("targetingStrategy");
+      if (strategy == null || !strategy.isObject()) {
+        reasons.add(t + ".targetingStrategy must be an object");
+        continue;
+      }
+      String ts = t + ".targetingStrategy";
+      JsonNode type = strategy.get("type");
+      if (type == null || !type.isString() || !type.stringValue().equals("Kubernetes")) {
+        reasons.add(ts + ".type is " + (type == null ? "missing" : type) + "; only Kubernetes targets (named objects)"
+            + " are allowed in tenant namespaces. Host, container and service targets can reach outside your"
+            + " namespaces");
+        continue;
+      }
+      unknownFields(ts, strategy, KUBERNETES_STRATEGY, reasons);
+      JsonNode isAll = strategy.get("isAll");
+      if (isAll != null && !(isAll.isBoolean() && !isAll.booleanValue())) {
+        reasons.add(ts + ".isAll targets every Kubernetes object in the cluster; name the objects instead");
+      }
+      JsonNode names = strategy.get("names");
+      if (names == null || !names.isArray() || names.isEmpty()) {
+        reasons.add(ts + ".names must name at least one object");
+      }
+    }
+    int before = reasons.size();
+    List<ObjectRef> refs = objectRefs(Apis.ATTACKS, body, true, reasons);
+    return reasons.size() > before ? List.of() : refs;
+  }
+
+  private void checkImpact(String where, JsonNode impact, List<String> reasons) {
+    if (config.allowedImpacts().isEmpty()) {
+      return;
+    }
+    String type = impactType(impact);
+    if (type == null) {
+      reasons.add(where + " has no commandType, infraCommandType or type, so it cannot be checked against the"
+          + " allowed impacts " + config.allowedImpacts());
+    } else if (config.allowedImpacts().stream().noneMatch(type::equalsIgnoreCase)) {
+      reasons.add("impact \"" + type + "\" is not allowed in tenant namespaces; allowed: " + config.allowedImpacts());
+    }
+  }
+
+  private void checkWholeNumbers(String where, JsonNode obj, List<String> keys, String percentKey, List<String> reasons) {
+    for (String k : keys) {
+      JsonNode v = obj.get(k);
+      if (v == null) {
+        continue;
+      }
+      if (!v.isIntegralNumber() || !v.canConvertToLong() || v.longValue() < 0) {
+        reasons.add(where + "." + k + " must be a whole number");
+        continue;
+      }
+      if (k.equals(percentKey) && config.maxPercentage() > 0 && v.longValue() > config.maxPercentage()) {
+        reasons.add(where + "." + k + " may be at most " + config.maxPercentage() + " in tenant namespaces");
+      }
+    }
+  }
+
+  /**
+   * The Kubernetes objects an experiment names, in either format. With strict set, every entry
+   * must be a well-formed reference to a kind in {@link Kinds}, using only the known fields; errors
+   * are added to {@code errors}.
+   */
+  private static List<ObjectRef> objectRefs(String api, JsonNode body, boolean strict, List<String> errors) {
+    List<ObjectRef> out = new ArrayList<>();
+    if (Apis.KUBERNETES.equals(api)) {
+      JsonNode list = body.path("targetDefinition").path("strategy").get("k8sObjects");
+      if (list != null && !list.isArray()) {
+        if (strict) {
+          errors.add("spec.experiment.targetDefinition.strategy.k8sObjects must be a list");
+        }
+        return out;
+      }
+      parseObjects(list, "k8sObjects", K8S_OBJECT, strict, errors, out);
+    } else if (Apis.ATTACKS.equals(api)) {
+      JsonNode targets = body.path("attackConfiguration").get("targets");
+      if (targets != null && targets.isArray()) {
+        for (int i = 0; i < targets.size(); i++) {
+          JsonNode strategy = targets.get(i).path("targetingStrategy");
+          if (!"Kubernetes".equals(strategy.path("type").asString(""))) {
+            continue;
+          }
+          parseObjects(strategy.get("names"), "attackConfiguration.targets[" + i + "].targetingStrategy.names",
+              ATTACK_NAME, strict, errors, out);
+        }
+      }
+    }
+    return out;
+  }
+
+  private static void parseObjects(JsonNode list, String path, List<String> fields, boolean strict, List<String> errors,
+      List<ObjectRef> out) {
+    if (list == null || !list.isArray()) {
+      return;
+    }
+    for (int i = 0; i < list.size(); i++) {
+      JsonNode obj = list.get(i);
+      String where = path + "[" + i + "]";
+      if (!obj.isObject()) {
+        if (strict) {
+          errors.add(where + " must be an object");
+        }
+        continue;
+      }
       Target t = new Target(str(obj, "namespace"), str(obj, "kind").toUpperCase(java.util.Locale.ROOT),
           str(obj, "name"), str(obj, "uid"));
       if (strict) {
         int mine = errors.size();
-        unknownFields(where, obj, K8S_OBJECT, errors);
-        for (String k : K8S_OBJECT) {
+        unknownFields(where, obj, fields, errors);
+        for (String k : fields) {
           JsonNode v = obj.get(k);
           if (v != null && !v.isString()) {
             errors.add(where + "." + k + " must be a string");
@@ -222,12 +348,8 @@ public final class Policy {
           continue;
         }
       }
-      targets.add(t);
+      out.add(new ObjectRef(where, t, str(obj, "clusterId")));
     }
-    if (strict && errors.size() > before) {
-      return List.of();
-    }
-    return targets;
   }
 
   private static String str(JsonNode obj, String key) {
@@ -268,12 +390,43 @@ public final class Policy {
   }
 
   /**
-   * Returns the experiment body with this cluster's ID filled into every k8sObjects entry that has
-   * none, and, when {@code resolved} is given, each entry's uid and kind set from the live object
-   * ({@code resolved.get(i)} belongs to {@code k8sObjects[i]}). Other content is unchanged.
+   * Returns the Kubernetes-API experiment body with this cluster's ID filled into every k8sObjects
+   * entry that has none, and, when {@code resolved} is given, each entry's uid and kind set from
+   * the live object ({@code resolved.get(i)} belongs to {@code k8sObjects[i]}). Other content is
+   * unchanged.
    */
   public static JsonNode normalise(JsonNode experiment, String clusterId, List<Target> resolved) {
+    return normalise(Apis.KUBERNETES, experiment, clusterId, resolved);
+  }
+
+  /**
+   * As {@link #normalise(JsonNode, String, List)}, for either format. In the attacks format the
+   * cluster ID is filled into each targetingStrategy.names entry; that format has no uid field, so
+   * resolved objects are checked to exist but not pinned.
+   */
+  public static JsonNode normalise(String api, JsonNode experiment, String clusterId, List<Target> resolved) {
     JsonNode body = experiment.deepCopy();
+    List<ObjectNode> entries = new ArrayList<>();
+    if (Apis.ATTACKS.equals(api)) {
+      JsonNode targets = body.path("attackConfiguration").get("targets");
+      if (targets != null && targets.isArray()) {
+        for (JsonNode t : targets) {
+          JsonNode strategy = t.path("targetingStrategy");
+          JsonNode names = strategy.get("names");
+          if ("Kubernetes".equals(strategy.path("type").asString("")) && names != null && names.isArray()) {
+            for (JsonNode n : names) {
+              if (n instanceof ObjectNode o) {
+                entries.add(o);
+              }
+            }
+          }
+        }
+      }
+      for (ObjectNode o : entries) {
+        fillClusterId(o, clusterId);
+      }
+      return body;
+    }
     JsonNode list = body.path("targetDefinition").path("strategy").get("k8sObjects");
     int size = list != null && list.isArray() ? list.size() : 0;
     if (resolved != null && resolved.size() != size) {
@@ -283,16 +436,20 @@ public final class Policy {
       if (!(((ArrayNode) list).get(i) instanceof ObjectNode obj)) {
         continue;
       }
-      JsonNode id = obj.get("clusterId");
-      if (id == null || !id.isString() || id.stringValue().isEmpty()) {
-        obj.put("clusterId", clusterId);
-      }
+      fillClusterId(obj, clusterId);
       if (resolved != null) {
         obj.put("uid", resolved.get(i).uid());
         obj.put("kind", resolved.get(i).kind());
       }
     }
     return body;
+  }
+
+  private static void fillClusterId(ObjectNode obj, String clusterId) {
+    JsonNode id = obj.get("clusterId");
+    if (id == null || !id.isString() || id.stringValue().isEmpty()) {
+      obj.put("clusterId", clusterId);
+    }
   }
 
   /** For tests and tools: parse JSON with the operator's mapper. */

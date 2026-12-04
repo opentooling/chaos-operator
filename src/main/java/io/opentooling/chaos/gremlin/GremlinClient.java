@@ -10,6 +10,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Supplier;
 import io.opentooling.chaos.net.OutboundHttp;
@@ -53,29 +54,56 @@ public class GremlinClient implements GremlinApi {
     };
   }
 
+  /**
+   * Sends an attack. The attacks API can answer with several attacks (a list); their IDs are
+   * returned comma-separated, and {@link #get} and {@link #halt} act on all of them.
+   */
   @Override
   public String create(String api, JsonNode body) throws GremlinApiException {
     String resp = call("POST", paths(api).create(), Json.MAPPER.writeValueAsString(body));
-    String id = attackId(resp);
-    if (id == null) {
+    List<String> ids = attackIds(resp);
+    if (ids.isEmpty()) {
       throw new GremlinApiException(0, "gremlin accepted the attack but returned no attack ID: \"" + truncate(resp) + "\"");
     }
-    return id;
+    return String.join(",", ids);
   }
 
+  /** Reads an attack's stage; for several attacks, the one that matters most (see {@link #combine}). */
   @Override
   public Attack get(String api, String id) throws GremlinApiException {
-    String resp = call("GET", paths(api).get().formatted(encode(id)), null);
-    try {
-      JsonNode n = Json.MAPPER.readTree(resp);
-      return new Attack(text(n, "stage"), text(n, "stageLifecycle"));
-    } catch (JacksonException e) {
-      throw new GremlinApiException(0, "reading attack " + id + ": " + e.getOriginalMessage());
+    List<Attack> attacks = new ArrayList<>();
+    for (String one : split(id)) {
+      String resp = call("GET", paths(api).get().formatted(encode(one)), null);
+      try {
+        JsonNode n = Json.MAPPER.readTree(resp);
+        attacks.add(new Attack(text(n, "stage"), text(n, "stageLifecycle")));
+      } catch (JacksonException e) {
+        throw new GremlinApiException(0, "reading attack " + one + ": " + e.getOriginalMessage());
+      }
     }
+    return combine(attacks);
+  }
+
+  /** Several attacks as one: running while any runs; then failed, halted, succeeded, in that order. */
+  static Attack combine(List<Attack> attacks) {
+    for (Outcome o : List.of(Outcome.RUNNING, Outcome.FAILED, Outcome.HALTED, Outcome.SUCCEEDED)) {
+      for (Attack a : attacks) {
+        if (Outcome.classify(a) == o) {
+          return a;
+        }
+      }
+    }
+    return attacks.get(0);
   }
 
   @Override
   public void halt(String api, String id, String reason) throws GremlinApiException {
+    for (String one : split(id)) {
+      haltOne(api, one, reason);
+    }
+  }
+
+  private void haltOne(String api, String id, String reason) throws GremlinApiException {
     Paths p = paths(api);
     String body = p.haltMethod().equals("POST")
         ? Json.MAPPER.writeValueAsString(Json.MAPPER.createObjectNode().put("reason", reason))
@@ -166,32 +194,64 @@ public class GremlinClient implements GremlinApi {
   }
 
   /**
-   * Reads the GUID from a create response: a bare string, a JSON string, or an object with guid,
-   * attackId, attackGuid or id.
+   * Reads the attack IDs from a create response: a bare string, a JSON string, an object with
+   * guid, attackId, attackGuid or id, or a list of those (the attacks API answers with a list).
    */
-  static String attackId(String resp) {
+  static List<String> attackIds(String resp) {
     String s = resp == null ? "" : resp.strip();
+    List<String> ids = new ArrayList<>();
     if (s.isEmpty()) {
-      return null;
+      return ids;
     }
     try {
       JsonNode n = Json.MAPPER.readTree(s);
-      if (n.isString()) {
-        return n.stringValue().strip();
-      }
-      if (n.isObject()) {
-        for (String k : List.of("guid", "attackId", "attackGuid", "id")) {
-          String v = text(n, k);
-          if (v != null && !v.isEmpty()) {
-            return v;
+      if (n.isArray()) {
+        for (JsonNode e : n) {
+          String id = idOf(e);
+          if (id != null) {
+            ids.add(id);
           }
         }
-        return null;
+      } else {
+        String id = idOf(n);
+        if (id != null) {
+          ids.add(id);
+        }
       }
+      return ids;
     } catch (JacksonException e) {
       // not JSON: a bare ID
     }
-    return s.matches("[^\\s{}\\[\\]\"]+") ? s : null;
+    if (s.matches("[^\\s{}\\[\\]\",]+")) {
+      ids.add(s);
+    }
+    return ids;
+  }
+
+  /** The single ID, or null. For tests. */
+  static String attackId(String resp) {
+    List<String> ids = attackIds(resp);
+    return ids.size() == 1 ? ids.get(0) : null;
+  }
+
+  private static String idOf(JsonNode n) {
+    if (n.isString()) {
+      String v = n.stringValue().strip();
+      return v.isEmpty() ? null : v;
+    }
+    if (n.isObject()) {
+      for (String k : List.of("guid", "attackId", "attackGuid", "id")) {
+        String v = text(n, k);
+        if (v != null && !v.isEmpty()) {
+          return v;
+        }
+      }
+    }
+    return null;
+  }
+
+  private static List<String> split(String ids) {
+    return java.util.Arrays.stream(ids.split(",")).map(String::strip).filter(x -> !x.isEmpty()).toList();
   }
 
   private static String text(JsonNode n, String key) {

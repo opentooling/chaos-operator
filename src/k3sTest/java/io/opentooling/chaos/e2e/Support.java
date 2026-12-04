@@ -37,6 +37,7 @@ final class Support {
   /** A Gremlin that records what it is asked and answers with a settable stage. */
   static final class FakeGremlin implements GremlinApi {
     final List<JsonNode> created = new CopyOnWriteArrayList<>();
+    final List<String> apis = new CopyOnWriteArrayList<>();
     final List<String> halted = new CopyOnWriteArrayList<>();
     volatile String stage = "Running";
     volatile String lifecycle = "Active";
@@ -44,6 +45,7 @@ final class Support {
     @Override
     public String create(String api, JsonNode body) {
       created.add(body);
+      apis.add(api);
       return "attack-" + created.size();
     }
 

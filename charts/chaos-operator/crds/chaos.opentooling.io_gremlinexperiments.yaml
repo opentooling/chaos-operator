@@ -68,10 +68,13 @@ spec:
             description: GremlinExperimentSpec is what the team asks for.
             properties:
               api:
-                default: Kubernetes
                 description: |-
-                  API is the Gremlin endpoint the experiment is sent to. Tenant namespaces may only use
-                  Kubernetes; Attacks and LegacyAttacks are for privileged namespaces.
+                  API is the Gremlin endpoint the experiment is sent to. Usually left out: it is
+                  worked out from the experiment JSON (attackConfiguration, as the Gremlin web app
+                  generates it, is Attacks; impactDefinition and targetDefinition is Kubernetes).
+                  Tenant namespaces may use Kubernetes, and Attacks for named Kubernetes objects;
+                  LegacyAttacks and host, container or service targets are for privileged
+                  namespaces.
                 enum:
                 - Kubernetes
                 - Attacks

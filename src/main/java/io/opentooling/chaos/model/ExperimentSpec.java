@@ -10,7 +10,10 @@ import tools.jackson.databind.JsonNode;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class ExperimentSpec {
 
-  /** Gremlin API the experiment is sent to. Tenant namespaces may only use {@code Kubernetes}. */
+  /**
+   * Gremlin API the experiment is sent to. When unset, worked out from the experiment JSON (see
+   * {@link Apis#detect}).
+   */
   @JsonProperty("api")
   public String api;
 
@@ -27,7 +30,7 @@ public class ExperimentSpec {
   public Boolean halt;
 
   public String effectiveApi() {
-    return api == null || api.isEmpty() ? Apis.KUBERNETES : api;
+    return api == null || api.isEmpty() ? Apis.detect(experiment) : api;
   }
 
   public boolean halted() {

@@ -80,9 +80,21 @@ whole cluster.
 
 ## Submitting an experiment
 
-The experiment is the JSON body of Gremlin's Kubernetes attack API (`POST
-/v1/kubernetes/attacks/new`). Put it under `spec.experiment`, either inline in YAML (JSON is
-valid YAML) or with the whole object as JSON:
+Put the Gremlin experiment JSON under `spec.experiment`, either inline in YAML (JSON is valid
+YAML) or with the whole object as JSON. Two formats are accepted, and the operator tells them
+apart by their fields; `spec.api` can be left out:
+
+- **What the Gremlin web app generates** (`attackConfiguration`): build the experiment in the web
+  app against your Deployment, StatefulSet and so on, copy the JSON it shows, and paste it in as it
+  is. This is Gremlin's attacks API (`POST /v1/attacks`). See
+  [examples/cpu-from-gremlin-web-app.json](examples/cpu-from-gremlin-web-app.json).
+- **The Kubernetes attack API's format** (`impactDefinition` and `targetDefinition`, `POST
+  /v1/kubernetes/attacks/new`), as below.
+
+In tenant namespaces every target must be a named Kubernetes object, so from the web app pick
+Kubernetes targets by name: "all" (`isAll: true`), host, container and service targets are
+refused, as is any field the operator doesn't recognise. The status message names each field it
+refused and why.
 
 ```yaml
 apiVersion: chaos.opentooling.io/v1alpha1
@@ -115,9 +127,9 @@ $ kubectl patch gx orders-latency -n team-a-dev --type merge -p '{"spec":{"halt"
 $ kubectl delete gx orders-latency -n team-a-dev                                             # stop it and remove it
 ```
 
-The operator passes `impactDefinition` to Gremlin unchanged (it only reads `commandType`, when
-`policy.allowedImpacts` is set). The easiest way to get one right is to build the attack in the
-Gremlin web app and copy its API request. Targetable kinds: `DEPLOYMENT`, `REPLICASET`, `POD`,
+The operator passes the impact (`impactDefinition`, or `attackConfiguration.command`) to Gremlin
+unchanged; it only reads its type when `policy.allowedImpacts` is set. It fills in this cluster's
+ID where a target has none, and checks each target exists. Targetable kinds: `DEPLOYMENT`, `REPLICASET`, `POD`,
 `DAEMONSET`, `STATEFULSET`, `SERVICE`, `INGRESS`, `DEPLOYMENTCONFIG`, `REPLICATIONCONTROLLER`,
 `ROLLOUT`, `HORIZONTALPODAUTOSCALER`, `PODDISRUPTIONBUDGET`.
 

@@ -103,9 +103,8 @@ class PolicyTest {
   @Test
   void tenantsMayOnlyUseTheKubernetesApi() {
     JsonNode raw = Policy.parse("{\"command\":{\"type\":\"cpu\"},\"target\":{\"type\":\"Random\"}}");
-    for (String api : List.of("Attacks", "LegacyAttacks")) {
-      denied(policy(), new Policy.Request("team-a", api, raw, Duration.ZERO), null, "only allowed in privileged namespaces");
-    }
+    denied(policy(), new Policy.Request("team-a", "LegacyAttacks", raw, Duration.ZERO), null, "only allowed in privileged namespaces");
+    denied(policy(), new Policy.Request("team-a", "Attacks", raw, Duration.ZERO), null, "spec.experiment.target is not allowed");
     denied(policy(), new Policy.Request("team-a", "Nope", exp(obj("team-a", "POD", "x")), Duration.ZERO), null,
         "unknown api \"Nope\"");
   }

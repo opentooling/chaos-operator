@@ -75,6 +75,24 @@ class GremlinClientTest {
   }
 
   @Test
+  void theAttacksApiCanAnswerWithSeveralAttacks() throws Exception {
+    assertEquals(java.util.List.of("g-1", "g-2"), GremlinClient.attackIds("[{\"guid\":\"g-1\"},{\"guid\":\"g-2\"}]"));
+    assertEquals(java.util.List.of("g-1"), GremlinClient.attackIds("[\"g-1\"]"));
+    try (Fake f = new Fake(201, "[{\"guid\":\"g-1\",\"serviceId\":\"s\"},{\"guid\":\"g-2\"}]")) {
+      assertEquals("g-1,g-2", f.client().create("Attacks", Json.MAPPER.readTree("{}")));
+      f.client().halt("Attacks", "g-1,g-2", "x");
+      assertEquals("DELETE", f.method);
+      assertEquals("/v1/attacks/g-2", f.path, "every attack is halted (the last one seen here)");
+    }
+    GremlinApi.Attack running = new GremlinApi.Attack("Running", "Active");
+    GremlinApi.Attack done = new GremlinApi.Attack("Successful", "Complete");
+    GremlinApi.Attack failed = new GremlinApi.Attack("Failed", "Complete");
+    assertEquals(running, GremlinClient.combine(java.util.List.of(done, running)));
+    assertEquals(failed, GremlinClient.combine(java.util.List.of(done, failed)));
+    assertEquals(done, GremlinClient.combine(java.util.List.of(done, done)));
+  }
+
+  @Test
   void classifiesErrors() throws Exception {
     try (Fake f = new Fake(403, "missing EXPERIMENTS_RUN")) {
       GremlinApiException e = assertThrows(GremlinApiException.class,

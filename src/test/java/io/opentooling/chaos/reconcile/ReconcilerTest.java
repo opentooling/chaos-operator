@@ -95,6 +95,7 @@ class ReconcilerTest {
 
   static final class FakeGremlin implements GremlinApi {
     final List<String> created = new ArrayList<>();
+    final List<String> apis = new ArrayList<>();
     final List<String> halted = new ArrayList<>();
     String stage = "Running", lifecycle = "Active";
     GremlinApiException createError;
@@ -105,6 +106,7 @@ class ReconcilerTest {
         throw createError;
       }
       created.add(Json.MAPPER.writeValueAsString(body));
+      apis.add(api);
       return "attack-1";
     }
 
@@ -177,6 +179,40 @@ class ReconcilerTest {
     String body = gremlin.created.get(0);
     assertTrue(body.contains("\"clusterId\":\"prod-eu\"") && body.contains("\"uid\":\"uid-1\""), body);
     assertTrue(store.events.contains("Normal Launched"));
+  }
+
+  /** The format the Gremlin web app generates, with no spec.api. */
+  static Experiment webAppExperiment(String ns, String deployment) {
+    ExperimentSpec spec = new ExperimentSpec();
+    spec.experiment = Json.MAPPER.readTree("""
+        {"attackConfiguration": {
+           "command": {"infraCommandType": "cpu", "infraCommandArgs": {"cliArgs": ["cpu", "-l", "60"]}},
+           "sampling": {"type": "Even", "percent": 100},
+           "targets": [{"targetingStrategy": {"type": "Kubernetes", "isAll": false,
+             "containerSelection": {"selectionType": "ANY", "containerNames": []},
+             "names": [{"kind": "DEPLOYMENT", "name": "%s", "namespace": "%s", "owningTeamId": "t"}]}}]},
+         "includeNewTargets": true}
+        """.formatted(deployment, ns));
+    return new Experiment(ns, "web", 1, false, List.of(), Map.of(), spec, new ExperimentStatus());
+  }
+
+  @Test
+  void runsWhatTheGremlinWebAppGenerates() throws Exception {
+    store.exp = webAppExperiment("team-a", "checkout");
+    runTwice();
+    assertEquals(Phase.RUNNING, store.exp.status().phase);
+    assertEquals(List.of("Attacks"), gremlin.apis, "sent to POST /attacks");
+    assertEquals("uid-1", store.exp.status().targets.get(0).uid(), "the object was looked up");
+    JsonNode sent = Json.MAPPER.readTree(gremlin.created.get(0));
+    JsonNode name = sent.path("attackConfiguration").path("targets").get(0).path("targetingStrategy").path("names").get(0);
+    assertEquals("prod-eu", name.get("clusterId").asString(), "this cluster's ID filled in");
+    assertTrue(sent.get("includeNewTargets").asBoolean());
+
+    setUp();
+    store.exp = webAppExperiment("team-a", "nope");
+    runTwice();
+    assertEquals(Phase.REJECTED, store.exp.status().phase);
+    assertTrue(store.exp.status().message.contains("does not exist"), store.exp.status().message);
   }
 
   @Test
