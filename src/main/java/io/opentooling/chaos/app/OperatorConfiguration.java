@@ -68,7 +68,26 @@ public class OperatorConfiguration {
 
   @Bean
   GremlinClient gremlinClient(OperatorProperties p, OutboundHttp http) {
-    return new GremlinClient(p.apiUrl(), p.apiKey(), p.teamId(), http);
+    GremlinClient client = new GremlinClient(p.apiUrl(), p.apiKey(), p.teamId(), http);
+    client.keyWarnings().forEach(w -> LOG.warn("Gremlin API key: {}", w));
+    return client;
+  }
+
+  /**
+   * Checks the API key against Gremlin once at startup and logs the answer, so a bad key shows up
+   * straight away rather than on the first experiment. In the background: readiness does not wait
+   * for Gremlin, and the operator keeps running either way.
+   */
+  @Bean
+  org.springframework.boot.ApplicationRunner verifyGremlinKey(GremlinClient gremlin) {
+    return args -> Thread.ofVirtual().name("verify-gremlin-key").start(() -> {
+      GremlinClient.KeyCheck check = gremlin.verifyKey();
+      switch (check.status()) {
+        case ACCEPTED -> LOG.info(check.message());
+        case UNKNOWN -> LOG.warn(check.message());
+        default -> LOG.error(check.message());
+      }
+    });
   }
 
   @Bean

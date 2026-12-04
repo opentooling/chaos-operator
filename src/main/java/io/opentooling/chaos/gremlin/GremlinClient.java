@@ -23,7 +23,7 @@ public class GremlinClient implements GremlinApi {
   public static final String DEFAULT_BASE_URL = "https://api.gremlin.com/v1";
 
   private final String baseUrl;
-  private final String apiKey;
+  private final ApiKey apiKey;
   private final String teamId;
   private final Supplier<HttpClient> http;
 
@@ -35,7 +35,7 @@ public class GremlinClient implements GremlinApi {
   /** A client whose connections (proxy, trusted CAs) come from {@code http}. */
   public GremlinClient(String baseUrl, String apiKey, String teamId, Supplier<HttpClient> http) {
     this.baseUrl = (baseUrl == null || baseUrl.isEmpty() ? DEFAULT_BASE_URL : baseUrl).replaceAll("/+$", "");
-    this.apiKey = apiKey;
+    this.apiKey = ApiKey.of(apiKey);
     this.teamId = teamId;
     this.http = http;
   }
@@ -89,11 +89,42 @@ public class GremlinClient implements GremlinApi {
     }
   }
 
+  /** The outcome of {@link #verifyKey()}. */
+  public enum KeyStatus { ACCEPTED, REJECTED, LACKS_PRIVILEGES, UNKNOWN }
+
+  /** What {@link #verifyKey()} found, with a message for the logs. */
+  public record KeyCheck(KeyStatus status, String message) {}
+
+  /**
+   * Checks the API key against Gremlin without side effects, by reading an attack that cannot
+   * exist: 404 (or any answer but 401 and 403) means Gremlin accepted the key.
+   */
+  public KeyCheck verifyKey() {
+    try {
+      call("GET", "/kubernetes/attacks/00000000-0000-0000-0000-000000000000", null);
+      return new KeyCheck(KeyStatus.ACCEPTED, "Gremlin accepted the API key (" + apiKey.fingerprint() + ")");
+    } catch (GremlinApiException e) {
+      return switch (e.status()) {
+        case 401 -> new KeyCheck(KeyStatus.REJECTED, e.getMessage());
+        case 403 -> new KeyCheck(KeyStatus.LACKS_PRIVILEGES, "Gremlin accepted the API key (" + apiKey.fingerprint()
+            + ") but refused to show attacks (403): the key's user needs EXPERIMENTS_READ and EXPERIMENTS_RUN in team "
+            + teamId);
+        case 0, 407, 500, 502, 503, 504 -> new KeyCheck(KeyStatus.UNKNOWN, "could not check the API key: " + e.getMessage());
+        default -> new KeyCheck(KeyStatus.ACCEPTED, "Gremlin accepted the API key (" + apiKey.fingerprint() + ")");
+      };
+    }
+  }
+
+  /** Cleanups made to the configured key, for the logs. */
+  public java.util.List<String> keyWarnings() {
+    return apiKey.warnings();
+  }
+
   private String call(String method, String path, String body) throws GremlinApiException {
     String url = baseUrl + path + (teamId == null || teamId.isEmpty() ? "" : "?teamId=" + encode(teamId));
     HttpRequest.Builder req = HttpRequest.newBuilder(URI.create(url))
         .timeout(Duration.ofSeconds(30))
-        .header("Authorization", "Key " + apiKey)
+        .header("Authorization", "Key " + apiKey.value())
         .header("Accept", "application/json, text/plain");
     if (body != null) {
       req.header("Content-Type", "application/json").method(method, HttpRequest.BodyPublishers.ofString(body));
@@ -118,6 +149,12 @@ public class GremlinClient implements GremlinApi {
       throw new GremlinApiException("interrupted calling Gremlin", e);
     }
     String text = res.body() == null ? "" : res.body();
+    if (res.statusCode() == 401) {
+      throw new GremlinApiException(401, "Gremlin rejected the API key (" + truncate(text.strip()) + "). The key sent has "
+          + apiKey.fingerprint() + (teamId == null || teamId.isEmpty() ? "" : ", for team " + teamId) + ". Check that"
+          + " the Secret holds the plain key (not base64-encoded twice, no \"Key \" prefix) and that the key is active"
+          + " and belongs to a user in that team");
+    }
     if (res.statusCode() == 407) {
       throw new GremlinApiException(407, "the proxy requires credentials, or refused the ones given"
           + " (chart value proxy.existingSecret)");

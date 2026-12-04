@@ -145,7 +145,23 @@ On OpenShift the service CA issues the webhook's certificate. Elsewhere set
 for the policy settings. Delete all experiments before uninstalling, so their finalizers are
 removed while the operator is still running.
 
-## Outbound proxy and TLS inspection
+## The Gremlin API key
+
+The operator sends `Authorization: Key <key>`, as Gremlin documents for API keys. The Secret must
+hold the plain key: in `stringData`, or base64-encoded **once** in `data`. The operator removes
+whitespace, newlines, quotes and a pasted `Key ` prefix, logs a warning when the key looks
+base64-encoded twice, and checks the key against Gremlin at startup:
+
+```console
+$ oc logs deploy/chaos-operator -n chaos-operator | grep -i "api key"
+INFO  Gremlin accepted the API key (64 characters, f028…5f98)
+```
+
+If Gremlin rejects it ("invalid api key"), experiments wait in `Pending` with a message giving the
+key's length and first and last four characters (never the key), and continue once the Secret is
+fixed and the operator restarted.
+
+
 
 The operator's only outbound traffic is to the Gremlin API. It goes through an HTTP proxy if
 there is one: `proxy.httpsProxy`, or else the pod's `HTTPS_PROXY` (an OpenShift cluster-wide

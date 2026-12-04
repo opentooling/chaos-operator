@@ -19,11 +19,12 @@ public class GremlinApiException extends Exception {
   }
 
   /**
-   * Retrying the same request cannot help: a 4xx from Gremlin other than 408 and 429. A 407 is the
-   * proxy's, a configuration problem that is fixed outside the experiment, so it is retried.
+   * Retrying the same request cannot help: a 4xx from Gremlin other than 408 and 429. A 401 (the
+   * API key) and a 407 (the proxy's login) are configuration problems fixed outside the
+   * experiment, so experiments wait and retry rather than fail.
    */
   public boolean permanent() {
-    return status >= 400 && status < 500 && status != 407 && status != 408 && status != 429;
+    return status >= 400 && status < 500 && status != 401 && status != 407 && status != 408 && status != 429;
   }
 
   public boolean notFound() {
