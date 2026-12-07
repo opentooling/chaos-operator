@@ -207,10 +207,12 @@ public final class Reconciler {
     if (exp.spec().halted()) {
       reason = "halted: spec.halt was set";
     } else if (exp.status().haltAt != null && !now().isBefore(Instant.parse(exp.status().haltAt))) {
-      reason = "halted: maxDuration reached";
+      reason = "halted: maxDuration reached"
+          + (isEmpty(exp.status().stage) ? "" : " (Gremlin last reported stage " + exp.status().stage + ")");
     }
     if (reason != null) {
       gremlin.halt(api, id, "chaos-operator: " + reason);
+      LOG.info("{}: {}; halting attack {}", exp.key(), reason, id);
       store.event(exp, "Normal", "Halted", reason);
       finish(exp, Phase.HALTED, "Halted", reason);
       return Result.DONE;
@@ -227,6 +229,10 @@ public final class Reconciler {
       throw e;
     }
     Outcome outcome = Outcome.classify(attack);
+    if (outcome != Outcome.RUNNING) {
+      LOG.info("{}: attack {} {} in Gremlin (stage {}, lifecycle {})", exp.key(), id, outcome, attack.stage(),
+          attack.stageLifecycle());
+    }
     switch (outcome) {
       case SUCCEEDED -> finishStage(exp, attack.stage(), Phase.SUCCEEDED, "Succeeded", "attack finished: " + attack.stage());
       case FAILED -> finishStage(exp, attack.stage(), Phase.FAILED, "AttackFailed", "attack failed: " + attack.stage());

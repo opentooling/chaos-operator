@@ -23,6 +23,9 @@ import org.slf4j.LoggerFactory;
 public class GremlinClient implements GremlinApi {
   private static final Logger LOG = LoggerFactory.getLogger(GremlinClient.class);
 
+  /** The last answer logged for each attack being watched. */
+  private final java.util.Map<String, String> lastAnswer = new java.util.concurrent.ConcurrentHashMap<>();
+
   /** Gremlin's public API. */
   public static final String DEFAULT_BASE_URL = "https://api.gremlin.com/v1";
 
@@ -98,9 +101,14 @@ public class GremlinClient implements GremlinApi {
       try {
         Attack a = parseAttack(Json.MAPPER.readTree(resp));
         if (a.stage() == null && a.stageLifecycle() == null) {
-          LOG.warn("attack {}: no stage found in Gremlin's answer, treating it as still running: {}", one, truncate(resp));
-        } else {
-          LOG.debug("attack {}: stage {} ({})", one, a.stage(), a.stageLifecycle());
+          LOG.warn("attack {}: no stage found in Gremlin's answer, treating it as still running: {}", one, truncate(resp, 4000));
+        } else if (!resp.equals(lastAnswer.put(one, resp))) {
+          // Each new answer once, so what the operator decided can be checked against it.
+          LOG.info("attack {}: stage {} ({}) -> {}; Gremlin answered: {}", one, a.stage(), a.stageLifecycle(),
+              Outcome.classify(a), truncate(resp, 4000));
+        }
+        if (Outcome.classify(a) != Outcome.RUNNING) {
+          lastAnswer.remove(one);
         }
         attacks.add(a);
       } catch (JacksonException e) {
@@ -350,6 +358,10 @@ public class GremlinClient implements GremlinApi {
   }
 
   private static String truncate(String s) {
-    return s.length() > 500 ? s.substring(0, 500) + "…" : s;
+    return truncate(s, 500);
+  }
+
+  private static String truncate(String s, int max) {
+    return s.length() > max ? s.substring(0, max) + "…" : s;
   }
 }
