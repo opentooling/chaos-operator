@@ -238,6 +238,8 @@ public final class Reconciler {
       case FAILED -> finishStage(exp, attack.stage(), Phase.FAILED, "AttackFailed", "attack failed: " + attack.stage());
       case HALTED -> finishStage(exp, attack.stage(), Phase.HALTED, "Halted", "attack halted in Gremlin: " + attack.stage());
       case RUNNING -> {
+        LOG.info("{}: attack {} still running in Gremlin (stage {}, lifecycle {}); next check in {}s", exp.key(), id,
+            attack.stage(), attack.stageLifecycle(), nextPoll(exp).toSeconds());
         if (attack.stage() != null && !attack.stage().equals(exp.status().stage)) {
           ExperimentStatus s = exp.status().copy();
           s.stage = attack.stage();
