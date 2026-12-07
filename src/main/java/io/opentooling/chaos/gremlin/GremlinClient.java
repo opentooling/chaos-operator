@@ -16,9 +16,12 @@ import java.util.function.Supplier;
 import io.opentooling.chaos.net.OutboundHttp;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /** A small client for Gremlin's attack endpoints, for one team. */
 public class GremlinClient implements GremlinApi {
+  private static final Logger LOG = LoggerFactory.getLogger(GremlinClient.class);
 
   /** Gremlin's public API. */
   public static final String DEFAULT_BASE_URL = "https://api.gremlin.com/v1";
@@ -93,13 +96,57 @@ public class GremlinClient implements GremlinApi {
       Routed r = route(api, one);
       String resp = call("GET", r.paths().get().formatted(encode(r.id())), null);
       try {
-        JsonNode n = Json.MAPPER.readTree(resp);
-        attacks.add(new Attack(text(n, "stage"), text(n, "stageLifecycle")));
+        Attack a = parseAttack(Json.MAPPER.readTree(resp));
+        if (a.stage() == null && a.stageLifecycle() == null) {
+          LOG.warn("attack {}: no stage found in Gremlin's answer, treating it as still running: {}", one, truncate(resp));
+        } else {
+          LOG.debug("attack {}: stage {} ({})", one, a.stage(), a.stageLifecycle());
+        }
+        attacks.add(a);
       } catch (JacksonException e) {
         throw new GremlinApiException(0, "reading attack " + one + ": " + e.getOriginalMessage());
       }
     }
     return combine(attacks);
+  }
+
+  /**
+   * Reads an attack's stage. Attacks answer with {@code stage} and {@code stageLifecycle};
+   * Kubernetes attacks may instead carry a {@code state} or {@code status}, or keep the stage on
+   * each target or execution, in which case those are combined. Field names ignore case.
+   */
+  static Attack parseAttack(JsonNode n) {
+    if (n == null || !n.isObject()) {
+      return new Attack(null, null);
+    }
+    String lifecycle = field(n, "stageLifecycle");
+    String stage = field(n, "stage");
+    for (String k : List.of("state", "status", "attackState")) {
+      if (stage == null) {
+        stage = field(n, k);
+      }
+    }
+    if (stage != null || lifecycle != null) {
+      return new Attack(stage, lifecycle);
+    }
+    List<Attack> parts = new ArrayList<>();
+    for (var e : n.properties()) {
+      JsonNode v = e.getValue();
+      if (v.isArray()) {
+        for (JsonNode x : v) {
+          Attack a = parseAttack(x);
+          if (a.stage() != null || a.stageLifecycle() != null) {
+            parts.add(a);
+          }
+        }
+      } else if (v.isObject()) {
+        Attack a = parseAttack(v);
+        if (a.stage() != null || a.stageLifecycle() != null) {
+          parts.add(a);
+        }
+      }
+    }
+    return parts.isEmpty() ? new Attack(null, null) : combine(parts);
   }
 
   /** Several attacks as one: running while any runs; then failed, halted, succeeded, in that order. */

@@ -26,10 +26,11 @@ public enum Outcome {
       default:
         break;
     }
-    if (stage.equals("successful") || stage.equals("succeeded")) {
+    if (stage.equals("successful") || stage.equals("succeeded") || stage.equals("complete")
+        || stage.equals("completed") || stage.equals("finished")) {
       return SUCCEEDED;
     }
-    if (stage.equals("userhalted") || stage.equals("halted")) {
+    if (stage.equals("userhalted") || stage.equals("halted") || stage.equals("halt")) {
       return HALTED;
     }
     if (stage.contains("fail") || stage.contains("notfound") || stage.equals("clientaborted")

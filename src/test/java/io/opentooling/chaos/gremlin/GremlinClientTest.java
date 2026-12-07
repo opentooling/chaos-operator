@@ -113,6 +113,29 @@ class GremlinClientTest {
   }
 
   @Test
+  void readsTheStageOfKubernetesAttacksInEveryShape() throws Exception {
+    java.util.function.Function<String, Outcome> outcome = json -> {
+      try {
+        return Outcome.classify(GremlinClient.parseAttack(Json.MAPPER.readTree(json)));
+      } catch (Exception e) {
+        throw new AssertionError(e);
+      }
+    };
+    assertEquals(Outcome.SUCCEEDED, outcome.apply("{\"stage\":\"Successful\",\"stageLifecycle\":\"Complete\"}"));
+    assertEquals(Outcome.SUCCEEDED, outcome.apply("{\"uid\":\"k-1\",\"state\":\"Successful\"}"));
+    assertEquals(Outcome.SUCCEEDED, outcome.apply("{\"uid\":\"k-1\",\"STATUS\":\"Complete\"}"));
+    // The stage on each target: running while any runs, then the worst.
+    assertEquals(Outcome.RUNNING, outcome.apply(
+        "{\"uid\":\"k-1\",\"targets\":[{\"stage\":\"Successful\"},{\"stage\":\"Running\"}]}"));
+    assertEquals(Outcome.SUCCEEDED, outcome.apply(
+        "{\"uid\":\"k-1\",\"executions\":[{\"stage\":\"Successful\",\"stageLifecycle\":\"Complete\"}]}"));
+    assertEquals(Outcome.FAILED, outcome.apply(
+        "{\"uid\":\"k-1\",\"targets\":[{\"stage\":\"Successful\"},{\"stage\":\"Failed\"}]}"));
+    assertEquals(Outcome.HALTED, outcome.apply("{\"attack\":{\"stage\":\"UserHalted\"}}"));
+    assertEquals(Outcome.RUNNING, outcome.apply("{\"uid\":\"k-1\"}"), "no stage: keep watching");
+  }
+
+  @Test
   void classifiesErrors() throws Exception {
     try (Fake f = new Fake(403, "missing EXPERIMENTS_RUN")) {
       GremlinApiException e = assertThrows(GremlinApiException.class,
