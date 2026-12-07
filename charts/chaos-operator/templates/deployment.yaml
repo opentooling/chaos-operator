@@ -64,6 +64,9 @@ spec:
             - --chaos.trusted-ca-files=/etc/chaos-operator/trusted-ca/{{ include "chaos-operator.trustedCAKey" . }}
             {{- end }}
             - --logging.level.io.opentooling={{ .Values.logLevel | upper }}
+            {{- if .Values.gremlin.logTraffic }}
+            - --logging.level.io.opentooling.chaos.gremlin.traffic=DEBUG
+            {{- end }}
           env:
             - name: GREMLIN_API_KEY
               valueFrom:

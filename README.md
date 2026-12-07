@@ -178,6 +178,9 @@ set `kyverno.validationActions={Audit}` and read Kyverno's policy reports.
 
 ## The Gremlin API key
 
+To see exactly what the operator sends to Gremlin and what Gremlin answers, set
+`gremlin.logTraffic=true`: every request and its full answer is then logged (the API key never is).
+
 The operator sends `Authorization: Key <key>`, as Gremlin documents for API keys. The Secret must
 hold the plain key: in `stringData`, or base64-encoded **once** in `data`. The operator removes
 whitespace, newlines, quotes and a pasted `Key ` prefix, logs a warning when the key looks

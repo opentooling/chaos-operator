@@ -23,6 +23,12 @@ import org.slf4j.LoggerFactory;
 public class GremlinClient implements GremlinApi {
   private static final Logger LOG = LoggerFactory.getLogger(GremlinClient.class);
 
+  /**
+   * Every request to Gremlin and its answer, at DEBUG (chart value gremlin.logTraffic). The API
+   * key is never logged.
+   */
+  private static final Logger TRAFFIC = LoggerFactory.getLogger("io.opentooling.chaos.gremlin.traffic");
+
   /** The last answer logged for each attack being watched. */
   private final java.util.Map<String, String> lastAnswer = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -261,6 +267,10 @@ public class GremlinClient implements GremlinApi {
       throw new GremlinApiException("interrupted calling Gremlin", e);
     }
     String text = res.body() == null ? "" : res.body();
+    if (TRAFFIC.isDebugEnabled()) {
+      TRAFFIC.debug("{} {} -> {}\n  sent: {}\n  answered: {}", method, url, res.statusCode(),
+          body == null ? "(no body)" : truncate(body, 65536), text.isEmpty() ? "(no body)" : truncate(text, 65536));
+    }
     if (res.statusCode() == 401) {
       throw new GremlinApiException(401, "Gremlin rejected the API key (" + truncate(text.strip()) + "). The key sent has "
           + apiKey.fingerprint() + (teamId == null || teamId.isEmpty() ? "" : ", for team " + teamId) + ". Check that"

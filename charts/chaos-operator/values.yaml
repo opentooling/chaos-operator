@@ -21,6 +21,8 @@ gremlin:
   apiKey: ""
   # Where the Gremlin agent runs. Tenant experiments may never target it.
   agentNamespace: gremlin
+  # Log every request to Gremlin and its full answer (never the API key), for troubleshooting.
+  logTraffic: false
 
 policy:
   # Namespaces whose experiments are unrestricted: any API (hosts, containers, services),
