@@ -93,6 +93,26 @@ class GremlinClientTest {
   }
 
   @Test
+  void kubernetesTargetsOfTheAttacksApiAreReadAndHaltedAsKubernetesAttacks() throws Exception {
+    // What the attacks API answers for Kubernetes targets (the Gremlin web app's format).
+    String created = "[{\"type\":\"Kubernetes\",\"k8sAttackId\":\"k-1\"}]";
+    assertEquals(java.util.List.of("kubernetes:k-1"), GremlinClient.attackIds(created));
+    assertEquals(java.util.List.of("kubernetes:k-2"), GremlinClient.attackIds("{\"type\":\"kubernetes\",\"k8sattackid\":\"k-2\"}"));
+    try (Fake f = new Fake(201, created)) {
+      assertEquals("kubernetes:k-1", f.client().create("Attacks", Json.MAPPER.readTree("{}")));
+      assertEquals("/v1/attacks", f.path);
+    }
+    try (Fake f = new Fake(200, "{\"stage\":\"Running\",\"stageLifecycle\":\"Active\"}")) {
+      assertEquals(new GremlinApi.Attack("Running", "Active"), f.client().get("Attacks", "kubernetes:k-1"));
+      assertEquals("GET", f.method);
+      assertEquals("/v1/kubernetes/attacks/k-1", f.path);
+      f.client().halt("Attacks", "kubernetes:k-1", "x");
+      assertEquals("POST", f.method);
+      assertEquals("/v1/kubernetes/attacks/k-1/halt", f.path);
+    }
+  }
+
+  @Test
   void classifiesErrors() throws Exception {
     try (Fake f = new Fake(403, "missing EXPERIMENTS_RUN")) {
       GremlinApiException e = assertThrows(GremlinApiException.class,

@@ -43,6 +43,16 @@ public class GremlinClient implements GremlinApi {
 
   private record Paths(String create, String get, String halt, String haltMethod) {}
 
+  private record Routed(Paths paths, String id) {}
+
+  /** Where to read or halt one attack: Kubernetes attacks by their prefix, the rest by the api. */
+  private static Routed route(String api, String id) throws GremlinApiException {
+    if (id.startsWith(KUBERNETES_ID_PREFIX)) {
+      return new Routed(paths(Apis.KUBERNETES), id.substring(KUBERNETES_ID_PREFIX.length()));
+    }
+    return new Routed(paths(api), id);
+  }
+
   private static Paths paths(String api) throws GremlinApiException {
     String a = api == null || api.isEmpty() ? Apis.KUBERNETES : api;
     return switch (a) {
@@ -53,6 +63,13 @@ public class GremlinClient implements GremlinApi {
       default -> throw new GremlinApiException(0, "unknown api \"" + api + "\"");
     };
   }
+
+  /**
+   * Prefix of an attack ID that Gremlin created as a Kubernetes attack. The attacks API answers
+   * Kubernetes targets with {@code {"type":"Kubernetes","k8sAttackId":"…"}}; such an attack is
+   * read and halted through the Kubernetes attack API, whatever the experiment's api.
+   */
+  static final String KUBERNETES_ID_PREFIX = "kubernetes:";
 
   /**
    * Sends an attack. The attacks API can answer with several attacks (a list); their IDs are
@@ -73,7 +90,8 @@ public class GremlinClient implements GremlinApi {
   public Attack get(String api, String id) throws GremlinApiException {
     List<Attack> attacks = new ArrayList<>();
     for (String one : split(id)) {
-      String resp = call("GET", paths(api).get().formatted(encode(one)), null);
+      Routed r = route(api, one);
+      String resp = call("GET", r.paths().get().formatted(encode(r.id())), null);
       try {
         JsonNode n = Json.MAPPER.readTree(resp);
         attacks.add(new Attack(text(n, "stage"), text(n, "stageLifecycle")));
@@ -103,8 +121,10 @@ public class GremlinClient implements GremlinApi {
     }
   }
 
-  private void haltOne(String api, String id, String reason) throws GremlinApiException {
-    Paths p = paths(api);
+  private void haltOne(String api, String prefixedId, String reason) throws GremlinApiException {
+    Routed r = route(api, prefixedId);
+    Paths p = r.paths();
+    String id = r.id();
     String body = p.haltMethod().equals("POST")
         ? Json.MAPPER.writeValueAsString(Json.MAPPER.createObjectNode().put("reason", reason))
         : null;
@@ -195,7 +215,9 @@ public class GremlinClient implements GremlinApi {
 
   /**
    * Reads the attack IDs from a create response: a bare string, a JSON string, an object with
-   * guid, attackId, attackGuid or id, or a list of those (the attacks API answers with a list).
+   * k8sAttackId (returned with the {@link #KUBERNETES_ID_PREFIX} prefix), guid, attackId,
+   * attackGuid or id, or a list of those (the attacks API answers with a list). Field names are
+   * matched ignoring case.
    */
   static List<String> attackIds(String resp) {
     String s = resp == null ? "" : resp.strip();
@@ -240,9 +262,26 @@ public class GremlinClient implements GremlinApi {
       return v.isEmpty() ? null : v;
     }
     if (n.isObject()) {
+      String k8s = field(n, "k8sAttackId");
+      if (k8s != null) {
+        return KUBERNETES_ID_PREFIX + k8s;
+      }
       for (String k : List.of("guid", "attackId", "attackGuid", "id")) {
-        String v = text(n, k);
-        if (v != null && !v.isEmpty()) {
+        String v = field(n, k);
+        if (v != null) {
+          return v;
+        }
+      }
+    }
+    return null;
+  }
+
+  /** A non-empty string field, its name matched ignoring case. */
+  private static String field(JsonNode n, String name) {
+    for (var e : n.properties()) {
+      if (e.getKey().equalsIgnoreCase(name) && e.getValue().isString()) {
+        String v = e.getValue().stringValue().strip();
+        if (!v.isEmpty()) {
           return v;
         }
       }
