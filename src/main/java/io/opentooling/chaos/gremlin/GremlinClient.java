@@ -134,9 +134,18 @@ public class GremlinClient implements GremlinApi {
         stage = field(n, k);
       }
     }
+    List<Attack> parts = nestedStages(n);
     if (stage != null || lifecycle != null) {
-      return new Attack(stage, lifecycle);
+      Attack top = new Attack(stage, lifecycle);
+      // A Kubernetes attack stays "Launched" at the top while Gremlin runs and finishes it on each
+      // target; the targets' own stages are what tell whether it has ended.
+      return Outcome.classify(top) == Outcome.RUNNING && !parts.isEmpty() ? combine(parts) : top;
     }
+    return parts.isEmpty() ? new Attack(null, null) : combine(parts);
+  }
+
+  /** The stages found in the objects and lists nested in an attack. */
+  private static List<Attack> nestedStages(JsonNode n) {
     List<Attack> parts = new ArrayList<>();
     for (var e : n.properties()) {
       JsonNode v = e.getValue();
@@ -154,7 +163,7 @@ public class GremlinClient implements GremlinApi {
         }
       }
     }
-    return parts.isEmpty() ? new Attack(null, null) : combine(parts);
+    return parts;
   }
 
   /** Several attacks as one: running while any runs; then failed, halted, succeeded, in that order. */

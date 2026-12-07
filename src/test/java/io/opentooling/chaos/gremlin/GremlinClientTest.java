@@ -136,6 +136,19 @@ class GremlinClientTest {
   }
 
   @Test
+  void aLaunchedKubernetesAttackEndsWhenItsTargetsDo() throws Exception {
+    String running = "{\"guid\":\"k-1\",\"stage\":\"LAUNCHED\",\"impactDefinition\":{\"commandType\":\"CPU\"},"
+        + "\"executions\":[{\"stage\":\"Running\",\"stageLifecycle\":\"Active\"}]}";
+    String done = "{\"guid\":\"k-1\",\"stage\":\"LAUNCHED\",\"impactDefinition\":{\"commandType\":\"CPU\"},"
+        + "\"executions\":[{\"stage\":\"Successful\",\"stageLifecycle\":\"Complete\"},{\"stage\":\"Successful\"}]}";
+    assertEquals(Outcome.RUNNING, Outcome.classify(GremlinClient.parseAttack(Json.MAPPER.readTree(running))));
+    assertEquals(Outcome.SUCCEEDED, Outcome.classify(GremlinClient.parseAttack(Json.MAPPER.readTree(done))));
+    // A finished top-level stage is taken as it is.
+    assertEquals(Outcome.HALTED, Outcome.classify(GremlinClient.parseAttack(Json.MAPPER.readTree(
+        "{\"stage\":\"UserHalted\",\"executions\":[{\"stage\":\"Successful\"}]}"))));
+  }
+
+  @Test
   void classifiesErrors() throws Exception {
     try (Fake f = new Fake(403, "missing EXPERIMENTS_RUN")) {
       GremlinApiException e = assertThrows(GremlinApiException.class,
